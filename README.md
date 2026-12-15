@@ -14,7 +14,7 @@ Scripts to create an **automatic boot menu** on TTY1, integrate gamepad support,
 | `install_sgbu_arch.sh` | 🟡 **Deprecated** | Arch-only installer. Being phased out in favor of `SGBU.sh` now that the multi-distro script has full feature parity. Still functional, but won't receive new features going forward. |
 | `SGBU-debian-testing.sh` / `SGBU-debian-old.sh` | 🗄️ **Deprecated / archived** | Early Debian-specific experiments, superseded by `SGBU.sh`. Kept in `old/` for reference only — do not use for new installs. |
 
-> `SGBU.sh` remains the installer and boot-menu action script. The native graphical XMB shell is written in C with GTK3 and runs as an X11 client inside an XFCE session. `xmb-ui.sh` remains the terminal fallback. Run `bash test_ui.sh` from an X11 desktop to open the installed native shell, or from a text-only terminal for the terminal preview.
+> `SGBU.sh` remains the installer. `bootmenu.sh` is now a thin boot launcher that starts the native C/GTK3 XMB shell. From XMB, select **Enter XFCE 4 Desktop** to switch to a normal XFCE desktop.
 
 If you're starting fresh, **run `SGBU.sh`**.
 

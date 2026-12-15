@@ -4,10 +4,14 @@
 #include <locale.h>
 #include <math.h>
 
+typedef struct Shell Shell;
+
 typedef struct {
     GDesktopAppInfo *info;
     char *name;
     char *icon;
+    gboolean enter_xfce;
+    Shell *shell;
 } AppEntry;
 
 typedef struct {
@@ -16,7 +20,7 @@ typedef struct {
     GPtrArray *apps;
 } Category;
 
-typedef struct {
+struct Shell {
     GtkWidget *window;
     GtkWidget *category_bar;
     GtkWidget *category_name;
@@ -33,7 +37,7 @@ typedef struct {
     guint animation_source;
     guint active_category;
     guint selected_app;
-} Shell;
+};
 
 static void app_entry_free(gpointer data)
 {
@@ -144,6 +148,17 @@ static gboolean load_applications_menu(Shell *shell)
         collect_menu_items(shell, submenu, category, entries_by_id);
     }
 
+    Category *xfce = category_new("XFCE 4", "xfce4-logo");
+    g_ptr_array_add(shell->categories, xfce);
+    AppEntry *xfce_entry = g_new0(AppEntry, 1);
+    xfce_entry->name = g_strdup("Enter XFCE 4 Desktop");
+    xfce_entry->icon = g_strdup("xfce4-session");
+    xfce_entry->enter_xfce = TRUE;
+    xfce_entry->shell = shell;
+    g_ptr_array_add(shell->apps, xfce_entry);
+    g_ptr_array_add(all->apps, xfce_entry);
+    g_ptr_array_add(xfce->apps, xfce_entry);
+
     g_ptr_array_sort(shell->apps, compare_apps);
     for (guint i = 0; i < shell->categories->len; i++) {
         Category *category = g_ptr_array_index(shell->categories, i);
@@ -158,6 +173,21 @@ static void launch_app(GtkButton *button, gpointer data)
 {
     (void)button;
     AppEntry *entry = data;
+    if (entry->enter_xfce) {
+        const char *runtime_dir = g_get_user_runtime_dir();
+        char *marker = g_build_filename(runtime_dir ? runtime_dir : g_get_home_dir(),
+            "sgbu-enter-xfce", NULL);
+        g_mkdir_with_parents(runtime_dir ? runtime_dir : g_get_home_dir(), 0700);
+        GError *error = NULL;
+        if (!g_file_set_contents(marker, "xfce\n", -1, &error)) {
+            g_warning("Could not enter XFCE mode: %s", error->message);
+            g_error_free(error);
+        } else if (entry->shell && entry->shell->window) {
+            gtk_widget_destroy(entry->shell->window);
+        }
+        g_free(marker);
+        return;
+    }
     GError *error = NULL;
     if (!g_app_info_launch(G_APP_INFO(entry->info), NULL, NULL, &error)) {
         g_warning("Could not launch %s: %s", entry->name, error->message);
@@ -214,7 +244,9 @@ static void update_selection(Shell *shell, guint selected)
     gtk_label_set_text(GTK_LABEL(shell->app_count), count);
     g_free(count);
     gtk_label_set_text(GTK_LABEL(shell->selected_name), entry->name);
-    const char *description = g_app_info_get_description(G_APP_INFO(entry->info));
+    const char *description = entry->enter_xfce
+        ? "Switch from the XMB shell to a normal XFCE 4 desktop"
+        : (entry->info ? g_app_info_get_description(G_APP_INFO(entry->info)) : NULL);
     gtk_label_set_text(GTK_LABEL(shell->selected_description),
         description && *description ? description : "Press Enter or A to launch");
 }
