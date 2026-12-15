@@ -14,7 +14,7 @@ Scripts to create an **automatic boot menu** on TTY1, integrate gamepad support,
 | `install_sgbu_arch.sh` | 🟡 **Deprecated** | Arch-only installer. Being phased out in favor of `SGBU.sh` now that the multi-distro script has full feature parity. Still functional, but won't receive new features going forward. |
 | `SGBU-debian-testing.sh` / `SGBU-debian-old.sh` | 🗄️ **Deprecated / archived** | Early Debian-specific experiments, superseded by `SGBU.sh`. Kept in `old/` for reference only — do not use for new installs. |
 
-> `SGBU.sh` remains the installer and boot-menu action script. The graphical XMB shell lives in `xmb-desktop.sh`; `xmb-ui.sh` remains the terminal fallback. Run `bash test_ui.sh` from an X11 desktop to preview the graphical shell, or from a text-only terminal for the terminal preview.
+> `SGBU.sh` remains the installer and boot-menu action script. The native graphical XMB shell is written in C with GTK3 and runs as an X11 client inside an XFCE session. `xmb-ui.sh` remains the terminal fallback. Run `bash test_ui.sh` from an X11 desktop to open the installed native shell, or from a text-only terminal for the terminal preview.
 
 If you're starting fresh, **run `SGBU.sh`**.
 
@@ -23,7 +23,7 @@ If you're starting fresh, **run `SGBU.sh`**.
 ## Features
 
 * **Automatic Boot Menu** (`bootmenu.sh`, installed to `/usr/local/bin/`)
-  `SGBU.sh` can launch the graphical XMB shell on TTY1 using Xorg and Openbox. It discovers installed applications from XDG `.desktop` entries (including Flatpak exports), groups them into categories, and launches them as normal windows without closing the shell. The graphical shell requires YAD, Xorg/Xinit, and Openbox to be installed already; SGBU does not install YAD or Openbox. If a requirement is missing, it uses the terminal boot menu instead. This is an early desktop-shell foundation, not a complete replacement for all XFCE features. The separate terminal UI (`xmb-ui.sh`) remains the fallback and shows system information, live metrics, clock/date, and basic appearance settings.
+  `SGBU.sh` builds and launches the native C/GTK3 XMB shell on TTY1 inside an XFCE X11 session. It reads XFCE's Applications menu through Garcon, the same menu library XFCE uses, so installed launchers appear under the categories assigned by the desktop menu instead of a separate hard-coded category guess. The UI follows a console XMB layout: category icons run horizontally across the top, apps are listed vertically, and the selected app's icon and details are emphasized. Left/Right changes categories; Up/Down selects apps; Enter launches. XFCE supplies the window manager and session services; SGBU does not install a second desktop environment such as KDE. If the native shell cannot be built or XFCE is unavailable, the terminal menu remains available.
 
 * **Multi-Distro Package Handling**
   Detects Arch (`pacman`), Debian/Ubuntu (`apt-get`), or Gentoo (`emerge`) and installs the right package names for each — base tools, Vulkan drivers, and Steam.
@@ -76,7 +76,15 @@ Run it **from inside the cloned repo** — the installer looks for `conf/` and `
 
 After reboot, the graphical XMB shell starts automatically on TTY1. Close it to return to the terminal boot menu and access the remaining game/session actions.
 
-To preview the graphical shell without installing the boot menu, run `bash test_ui.sh` from an X11 desktop. YAD is required. From a text-only terminal, the same command opens the terminal UI preview instead.
+To remove SGBU's installed executables and boot-menu trigger, run:
+
+```bash
+./SGBU.sh --uninstall
+```
+
+The uninstaller asks for confirmation, preserves installed packages and user configs, and removes the known SGBU executables, boot trigger, and matching SGBU input/service files. It restores an OpenRC `inittab` entry only when a prior version was saved by the installer; legacy installs without that snapshot and bootloader/Plymouth settings need manual review. Bluetooth and group changes are left unchanged.
+
+To preview the graphical shell without installing the boot menu, run `bash test_ui.sh` from an X11 desktop after installing SGBU. From a text-only terminal, the same command opens the terminal UI preview.
 
 The terminal UI accepts appearance overrides with environment variables:
 
@@ -94,7 +102,8 @@ SGBU_XMB_COLOR=purple SGBU_XMB_ICONS=ascii bash xmb-ui.sh --preview
 | -------------------------------- | ----------------------------------------------------- |
 | `/usr/local/bin/bootmenu.sh`      | Boot menu action/launcher script                      |
 | `/usr/local/bin/sgbu-xmb-ui.sh`   | XMB-style interface, separated from the SGBU core script |
-| `/usr/local/bin/sgbu-xmb-desktop.sh` | Graphical XMB application shell                       |
+| `/usr/local/bin/sgbu-xmb-shell` | Native C/GTK3 X11 XMB launcher                         |
+| `xmb-shell.c` | Source for the native XMB shell                          |
 | `/usr/local/bin/sgbu-gyro-sensor.py` | Optional Sony controller gyro reader                 |
 | `/usr/local/bin/gamepad_to_keys.py` | Python gamepad-to-keyboard mapper                    |
 | `/usr/local/bin/diagnostic.sh`    | System diagnostics script                              |

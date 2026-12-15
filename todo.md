@@ -9,4 +9,4 @@
 7. custom spalsh screen ✅
 8. remove stick-drift calibration tooling from the active installer ✅
 11. released it as a pkg
-12. make actual XMB DE with C and X11 and use the xmb bash stuff as example how it should look like 
+12. native C/GTK3 X11 XMB shell using XFCE for the desktop session ✅

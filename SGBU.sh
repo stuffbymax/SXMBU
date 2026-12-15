@@ -19,7 +19,7 @@ BOOTMENU="/usr/local/bin/bootmenu.sh"
 GAMEPAD_PYTHON="/usr/local/bin/gamepad_to_keys.py"
 DIAGNOSTIC="/usr/local/bin/diagnostic.sh"
 XMB_UI="/usr/local/bin/sgbu-xmb-ui.sh"
-XMB_DESKTOP="/usr/local/bin/sgbu-xmb-desktop.sh"
+XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
 LOG_FILE="$HOME/install_log.txt"
 
 # RetroArch core download: ask (default), or force with a flag / env var.
@@ -27,14 +27,17 @@ LOG_FILE="$HOME/install_log.txt"
 #   ./SGBU.sh --with-cores     always download cores (no prompt)
 #   SKIP_CORES=yes ./SGBU.sh   same as --skip-cores
 SKIP_CORES="${SKIP_CORES:-ask}"
+UNINSTALL=false
 for arg in "$@"; do
     case "$arg" in
         --skip-cores) SKIP_CORES=yes ;;
         --with-cores) SKIP_CORES=no ;;
+        --uninstall) UNINSTALL=true ;;
         -h|--help)
-            echo "Usage: $0 [--skip-cores | --with-cores]"
+            echo "Usage: $0 [--skip-cores | --with-cores | --uninstall]"
             echo "  --skip-cores   don't download the RetroArch cores (saves a lot of time/disk)"
             echo "  --with-cores   download all RetroArch cores without asking"
+            echo "  --uninstall    remove SGBU-owned system files (does not remove packages or user data)"
             exit 0
             ;;
         *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
@@ -53,6 +56,99 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 exec > >(tee -a "$LOG_FILE") 2>&1
+
+uninstall_sgbu() {
+    echo -e "${YELLOW}This removes the SGBU boot menu and its installed system files.${NC}"
+    echo "Installed packages, user configs, group memberships, Bluetooth state, bootloader settings, and Plymouth/initramfs settings are left unchanged."
+    read -r -p "Continue with SGBU uninstall? [y/N]: " answer
+    [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]] || return 1
+
+    local -a installed_files=(
+        "$BOOTMENU" "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_UI" "$XMB_SHELL"
+        "/usr/local/bin/sgbu-xmb-desktop.sh"
+        "/usr/local/bin/sgbu-gyro-sensor.py"
+    )
+    sudo rm -f -- "${installed_files[@]}"
+    sudo rm -f /etc/sgbu/splash.conf
+
+    local trigger='[ "$(tty)" = "/dev/tty1" ] && exec /usr/local/bin/bootmenu.sh'
+    local profile temporary_file
+    for profile in "$HOME/.bash_profile" "$HOME/.profile"; do
+        [ -f "$profile" ] || continue
+        temporary_file=$(mktemp "${profile}.sgbu.XXXXXX") || continue
+        awk -v trigger="$trigger" '$0 != trigger' "$profile" > "$temporary_file"
+        if ! cmp -s -- "$profile" "$temporary_file"; then
+            chmod --reference="$profile" "$temporary_file"
+            mv -f -- "$temporary_file" "$profile"
+        else
+            rm -f -- "$temporary_file"
+        fi
+    done
+
+    local override="/etc/systemd/system/getty@tty1.service.d/override.conf"
+    if sudo test -f "$override"; then
+        if sudo awk '
+            NR == 1 && $0 == "[Service]" { valid = 1; next }
+            NR == 2 && $0 == "ExecStart=" { next }
+            NR == 3 && $0 ~ /^ExecStart=-\/sbin\/agetty --autologin [^ ]+ --noclear %I \$TERM$/ { next }
+            { valid = 0 }
+            END { if (NR != 3 || !valid) exit 1 }
+        ' "$override"; then
+            sudo rm -f -- "$override"
+            sudo rmdir /etc/systemd/system/getty@tty1.service.d 2>/dev/null || true
+            sudo systemctl daemon-reload 2>/dev/null || true
+        else
+            echo "Kept the TTY1 systemd override because it does not exactly match the SGBU-generated file."
+        fi
+    fi
+
+    local modules_file="/etc/modules-load.d/uinput.conf"
+    if sudo test -f "$modules_file" && sudo awk 'NR == 1 && $0 == "uinput" { ok = 1 } END { if (NR != 1 || !ok) exit 1 }' "$modules_file"; then
+        sudo rm -f -- "$modules_file"
+    fi
+    local gentoo_modules="/etc/conf.d/modules"
+    if sudo test -f "$gentoo_modules" && sudo grep -Fxq "uinput" "$gentoo_modules"; then
+        sudo sed -i '/^uinput$/d' "$gentoo_modules"
+        sudo test -s "$gentoo_modules" || sudo rm -f -- "$gentoo_modules"
+    fi
+    local udev_file="/etc/udev/rules.d/99-uinput.rules"
+    if sudo test -f "$udev_file" && sudo awk 'NR == 1 && $0 == "KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"input\", OPTIONS+=\"static_node=uinput\"" { ok = 1 } END { if (NR != 1 || !ok) exit 1 }' "$udev_file"; then
+        sudo rm -f -- "$udev_file"
+        sudo udevadm control --reload-rules 2>/dev/null || true
+        sudo udevadm trigger 2>/dev/null || true
+    fi
+
+    local inittab="/etc/inittab"
+    local inittab_original="/etc/sgbu/inittab.original"
+    local inittab_temporary="/etc/inittab.sgbu.tmp"
+    if sudo test -f /etc/sgbu/inittab.managed && sudo test -s "$inittab_original" &&
+        sudo grep -Eq '^c1:.*agetty --autologin [^ ]+ --noclear tty1 38400 linux$' "$inittab"; then
+        if sudo cp -p "$inittab" "$inittab_temporary" && sudo awk '
+            BEGIN { if ((getline original < "/etc/sgbu/inittab.original") <= 0) exit 2 }
+            /^c1:.*agetty --autologin [^ ]+ --noclear tty1 38400 linux$/ { print original; restored++; next }
+            { print }
+            END { if (restored != 1) exit 1 }
+        ' "$inittab" | sudo tee "$inittab_temporary" >/dev/null; then
+            sudo mv -f -- "$inittab_temporary" "$inittab"
+            sudo rm -f /etc/sgbu/inittab.original /etc/sgbu/inittab.managed
+        else
+            sudo rm -f "$inittab_temporary"
+            echo "Could not safely restore /etc/inittab; the SGBU original is retained in /etc/sgbu/inittab.original."
+        fi
+    elif sudo test -f "$inittab" && sudo grep -Eq '^c1:.*agetty --autologin [^ ]+ --noclear tty1 38400 linux$' "$inittab"; then
+        echo "Review /etc/inittab manually; this SGBU autologin entry has no saved original line."
+    fi
+    sudo rmdir /etc/sgbu 2>/dev/null || true
+
+    echo -e "${GREEN}SGBU executables and boot trigger removed.${NC}"
+    echo "Review /etc/default/grub, boot entries, and /usr/share/plymouth/themes/sgbu manually if you want to undo those optional changes."
+    echo "User configs and installed packages were preserved."
+}
+
+if $UNINSTALL; then
+    uninstall_sgbu
+    exit $?
+fi
 
 echo -e "${CYAN}================================================"
 echo -e "  Simple Game Boot INSTALLER v0.0.8"
@@ -144,14 +240,14 @@ pkgs_base() {
             echo "bluez bluez-utils retroarch retroarch-assets-ozone \
                   xorg-server xorg-xinit xorg-xinput xorg-xrandr unzip zip \
                   dialog antimicrox onboard \
-                  python-evdev \
+                  python-evdev gtk3 gcc pkgconf garcon xfce4 \
                   wget curl neovim tmux rfkill"
             ;;
         debian)
             echo "bluez bluez-utils retroarch \
                   xorg xinit xinput x11-xserver-utils \
                   dialog antimicrox onboard \
-                  python3-evdev \
+                  python3-evdev libgtk-3-dev libgarcon-1-0-dev gcc pkg-config xfce4 \
                   wget curl unzip zip neovim tmux rfkill antimicrox"
             ;;
         gentoo)
@@ -159,7 +255,7 @@ pkgs_base() {
                   games-emulation/retroarch \
                   x11-base/xorg-server x11-apps/xinit x11-apps/xinput x11-apps/xrandr \
                   dev-util/dialog games-util/antimicrox app-accessibility/onboard \
-                  dev-python/evdev \
+                  dev-python/evdev x11-libs/gtk+ xfce-base/garcon sys-devel/gcc virtual/pkgconfig xfce-base/xfce4-meta \
                   net-misc/wget net-misc/curl app-arch/unzip app-editors/neovim app-misc/tmux \
                   sys-apps/rfkill"
             ;;
@@ -324,6 +420,23 @@ esac
 echo -e "${YELLOW}Installing base packages...${NC}"
 IFS=' ' read -ra BASE_PKGS <<< "$(pkgs_base)"
 pkg_install_optional "${BASE_PKGS[@]}"
+
+echo -e "${YELLOW}Building the native GTK/X11 XMB shell...${NC}"
+if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
+    pkg-config --exists gtk+-3.0 gio-unix-2.0 garcon-1; then
+    XMB_BUILD=$(mktemp "${TMPDIR:-/tmp}/sgbu-xmb-shell.XXXXXX")
+    if cc -O2 -Wall -Wextra $(pkg-config --cflags gtk+-3.0 gio-unix-2.0 garcon-1) \
+        "$SCRIPT_DIR/xmb-shell.c" -o "$XMB_BUILD" \
+        $(pkg-config --libs gtk+-3.0 gio-unix-2.0 garcon-1); then
+        sudo install -m 755 "$XMB_BUILD" "$XMB_SHELL"
+        echo -e "${GREEN}Native XMB shell installed to $XMB_SHELL.${NC}"
+    else
+        echo -e "${YELLOW}Native shell build failed; bootmenu will use the terminal XMB UI.${NC}"
+    fi
+    rm -f "$XMB_BUILD"
+else
+    echo -e "${YELLOW}C compiler, GTK3, or XFCE Garcon development files unavailable; bootmenu will use the terminal XMB UI.${NC}"
+fi
 
 # -------------------------------
 # 3B. FULL-COLOUR BOOT UI (cage = tiny Wayland kiosk, foot = truecolor terminal)
@@ -823,7 +936,7 @@ printf '%s\n' "$SPLASH_ENABLED" | sudo tee /etc/sgbu/splash.conf >/dev/null
 
 sudo rm -f /usr/local/bin/stick-calibrate.py
 sudo install -m 755 "$SCRIPT_DIR/xmb-ui.sh" "$XMB_UI"
-sudo install -m 755 "$SCRIPT_DIR/xmb-desktop.sh" "$XMB_DESKTOP"
+sudo rm -f /usr/local/bin/sgbu-xmb-desktop.sh
 if [ -f "$SCRIPT_DIR/gyro-sensor.py" ]; then
     sudo install -m 755 "$SCRIPT_DIR/gyro-sensor.py" /usr/local/bin/sgbu-gyro-sensor.py
 else
@@ -838,7 +951,7 @@ NC='\033[0m'
 
 MAPPER="/usr/local/bin/gamepad_to_keys.py"
 XMB_UI="/usr/local/bin/sgbu-xmb-ui.sh"
-XMB_DESKTOP="/usr/local/bin/sgbu-xmb-desktop.sh"
+XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
 export SGBU_GYRO_SENSOR="/usr/local/bin/sgbu-gyro-sensor.py"
 MAPPER_PID=""
 
@@ -924,20 +1037,18 @@ show_splash() {
     sleep 1
 }
 
-launch_xmb_desktop() {
+launch_xmb_shell() {
     local session_file rc
-    if [ ! -x "$XMB_DESKTOP" ]; then
-        echo -e "${RED}Graphical XMB shell is not installed.${NC}"
+    if [ ! -x "$XMB_SHELL" ]; then
+        echo -e "${RED}Native XMB shell is not installed; install GTK3 and Garcon development files and rerun SGBU.${NC}"
         return 1
     fi
     if [ -n "${DISPLAY:-}" ]; then
-        "$XMB_DESKTOP"
+        GDK_BACKEND=x11 "$XMB_SHELL"
         return $?
     fi
-    if ! command -v xinit >/dev/null 2>&1 ||
-        ! command -v openbox >/dev/null 2>&1 ||
-        ! command -v yad >/dev/null 2>&1; then
-        echo -e "${RED}Graphical XMB needs existing xinit, Openbox, and YAD installs; using the terminal menu instead.${NC}"
+    if ! command -v xinit >/dev/null 2>&1 || ! command -v startxfce4 >/dev/null 2>&1; then
+        echo -e "${RED}Native XMB needs Xinit and XFCE; using the terminal menu instead.${NC}"
         return 1
     fi
 
@@ -946,17 +1057,14 @@ launch_xmb_desktop() {
 #!/usr/bin/env bash
 xset s off
 xset -dpms
-openbox --sm-disable &
-wm_pid=\$!
-sleep 1
-if command -v dbus-run-session >/dev/null 2>&1; then
-    dbus-run-session -- "$XMB_DESKTOP"
-else
-    "$XMB_DESKTOP"
-fi
-rc=\$?
-kill "\$wm_pid" 2>/dev/null || true
-wait "\$wm_pid" 2>/dev/null || true
+if [ -x "$XMB_SHELL" ] && command -v startxfce4 >/dev/null 2>&1; then
+    startxfce4 &
+    session_pid=\$!
+    sleep 1
+    GDK_BACKEND=x11 "$XMB_SHELL"
+    rc=\$?
+    kill "\$session_pid" 2>/dev/null || true
+    wait "\$session_pid" 2>/dev/null || true
 exit "\$rc"
 XMBRC
     chmod 700 "$session_file"
@@ -1110,8 +1218,12 @@ fi
 
 # Start the graphical XMB shell on the boot TTY. If it cannot start or is
 # closed, continue into the existing terminal boot menu below.
-if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -x "$XMB_DESKTOP" ]; then
-    launch_xmb_desktop || true
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    if [ -x "$XMB_SHELL" ]; then
+        launch_xmb_shell || true
+    else
+        echo -e "${RED}Native XMB shell unavailable; continuing with the terminal menu.${NC}"
+    fi
 fi
 
 while true; do
@@ -1120,7 +1232,7 @@ while true; do
     i=1
 
     ITEMS+=("$i" "APPLICATIONS|Launch Graphical XMB")
-    ACTIONS+=("xmb-desktop")
+    ACTIONS+=("xmb-shell")
     ((i++))
 
     if command -v retroarch >/dev/null; then
@@ -1182,8 +1294,8 @@ while true; do
     ACTION="${ACTIONS[$((CHOICE-1))]}"
 
     case "$ACTION" in
-        xmb-desktop)
-            launch_xmb_desktop || read -rp "Press Enter to return to the menu..."
+        xmb-shell)
+            launch_xmb_shell || read -rp "Press Enter to return to the menu..."
             ;;
 
         steam_gamepadui:*)
@@ -1432,6 +1544,15 @@ elif $use_openrc; then
     # Gentoo / OpenRC: edit /etc/inittab to autologin
     if [ -f /etc/inittab ]; then
         if ! grep -q "autologin" /etc/inittab; then
+            if [ ! -e /etc/sgbu/inittab.original ]; then
+                sudo sed -n '/^c1:.*agetty.*tty1/ { p; q; }' /etc/inittab |
+                    sudo tee /etc/sgbu/inittab.original >/dev/null
+                if sudo test -s /etc/sgbu/inittab.original; then
+                    sudo touch /etc/sgbu/inittab.managed
+                else
+                    sudo rm -f /etc/sgbu/inittab.original
+                fi
+            fi
             sudo sed -i "s|^c1:.*agetty.*tty1.*|c1:12345:respawn:/sbin/agetty --autologin $USER_NAME --noclear tty1 38400 linux|" /etc/inittab
             echo -e "${GREEN}inittab updated for autologin.${NC}"
         else
