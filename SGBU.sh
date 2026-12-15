@@ -1065,6 +1065,7 @@ if [ -x "$XMB_SHELL" ] && command -v startxfce4 >/dev/null 2>&1; then
     rc=\$?
     kill "\$session_pid" 2>/dev/null || true
     wait "\$session_pid" 2>/dev/null || true
+fi
 exit "\$rc"
 XMBRC
     chmod 700 "$session_file"
