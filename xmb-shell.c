@@ -2,6 +2,7 @@
 #include <gio/gdesktopappinfo.h>
 #include <garcon/garcon.h>
 #include <locale.h>
+#include <math.h>
 
 typedef struct {
     GDesktopAppInfo *info;
@@ -25,9 +26,11 @@ typedef struct {
     GtkWidget *selected_name;
     GtkWidget *selected_description;
     GtkWidget *clock;
+    GtkWidget *background;
     GPtrArray *apps;
     GPtrArray *categories;
     GPtrArray *visible_buttons;
+    guint animation_source;
     guint active_category;
     guint selected_app;
 } Shell;
@@ -178,21 +181,21 @@ static void update_selection(Shell *shell, guint selected)
     for (guint i = 0; i < shell->visible_buttons->len; i++) {
         GtkWidget *button = g_ptr_array_index(shell->visible_buttons, i);
         GtkStyleContext *context = gtk_widget_get_style_context(button);
-        if (i == selected)
+        if (i == selected) {
             gtk_style_context_add_class(context, "selected");
-        else
+        } else {
             gtk_style_context_remove_class(context, "selected");
+        }
+
+        GtkWidget *box = gtk_bin_get_child(GTK_BIN(button));
+        GList *row_children = gtk_container_get_children(GTK_CONTAINER(box));
+        if (row_children)
+            gtk_image_set_pixel_size(GTK_IMAGE(row_children->data), i == selected ? 72 : 40);
+        g_list_free(row_children);
     }
 
     shell->selected_app = selected;
     GtkWidget *button = g_ptr_array_index(shell->visible_buttons, selected);
-    GtkWidget *box = gtk_bin_get_child(GTK_BIN(button));
-    GList *row_children = gtk_container_get_children(GTK_CONTAINER(box));
-    if (row_children) {
-        GtkWidget *image = GTK_WIDGET(row_children->data);
-        gtk_image_set_pixel_size(GTK_IMAGE(image), selected == GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "app-index")) ? 72 : 40);
-    }
-    g_list_free(row_children);
     gtk_widget_grab_focus(button);
     gint x = 0;
     gint y = 0;
@@ -261,7 +264,7 @@ static void show_category(Shell *shell, guint category_index)
         gtk_label_set_xalign(GTK_LABEL(label), 0.0);
         gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
         gtk_widget_set_name(button, "app-row");
-        gtk_widget_set_size_request(button, 480, 84);
+        gtk_widget_set_size_request(button, -1, 80);
         gtk_container_add(GTK_CONTAINER(button), box);
         gtk_box_pack_start(GTK_BOX(box), image, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(box), label, TRUE, TRUE, 0);
@@ -331,6 +334,77 @@ static gboolean update_clock(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+static gboolean draw_background(GtkWidget *widget, cairo_t *cr, gpointer data)
+{
+    (void)data;
+    GtkAllocation allocation;
+    gtk_widget_get_allocation(widget, &allocation);
+    double width = allocation.width;
+    double height = allocation.height;
+    if (width <= 0 || height <= 0)
+        return FALSE;
+    double time = (double)g_get_monotonic_time() / 1000000.0;
+
+    cairo_pattern_t *gradient = cairo_pattern_create_linear(0, 0, width, height);
+    cairo_pattern_add_color_stop_rgb(gradient, 0.0, 0.43, 0.52, 0.72);
+    cairo_pattern_add_color_stop_rgb(gradient, 0.38, 0.31, 0.32, 0.58);
+    cairo_pattern_add_color_stop_rgb(gradient, 0.72, 0.19, 0.15, 0.34);
+    cairo_pattern_add_color_stop_rgb(gradient, 1.0, 0.38, 0.27, 0.46);
+    cairo_set_source(cr, gradient);
+    cairo_paint(cr);
+    cairo_pattern_destroy(gradient);
+
+    for (guint layer = 0; layer < 4; layer++) {
+        double baseline = height * (0.57 + layer * 0.055);
+        double amplitude = height * (0.025 + layer * 0.004);
+        double segment = width / 8.0;
+        cairo_new_path(cr);
+        cairo_move_to(cr, 0, baseline + sin(time * 0.16 + layer) * amplitude);
+        for (guint step = 0; step < 8; step++) {
+            double x = step * segment;
+            double next_x = x + segment;
+            double phase = time * 0.16 + layer + step * 0.7;
+            cairo_curve_to(cr,
+                x + segment / 3.0, baseline + sin(phase + 0.8) * amplitude,
+                x + segment * 2.0 / 3.0, baseline + sin(phase + 1.7) * amplitude,
+                next_x, baseline + sin(phase + 2.4) * amplitude);
+        }
+        cairo_set_source_rgba(cr, 0.86, 0.91, 1.0, 0.10 + layer * 0.025);
+        cairo_set_line_width(cr, layer == 0 ? 1.4 : 0.8);
+        cairo_stroke(cr);
+    }
+
+    for (guint i = 0; i < 54; i++) {
+        double x = fmod(i * 97.13 + time * (3.0 + i % 5), width);
+        double y = fmod(i * 53.71 + height * 0.16 +
+            sin(time * 0.22 + i) * 13.0, height);
+        double radius = 0.8 + (i % 3) * 0.45;
+        double alpha = 0.12 + (0.5 + 0.5 * sin(time * 0.7 + i)) * 0.20;
+        cairo_set_source_rgba(cr, 0.88, 0.94, 1.0, alpha);
+        cairo_arc(cr, x, y, radius, 0, 2 * G_PI);
+        cairo_fill(cr);
+    }
+    return FALSE;
+}
+
+static gboolean animate_background(gpointer data)
+{
+    Shell *shell = data;
+    if (shell->background)
+        gtk_widget_queue_draw(shell->background);
+    return G_SOURCE_CONTINUE;
+}
+
+static void stop_background_animation(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    Shell *shell = data;
+    if (shell->animation_source) {
+        g_source_remove(shell->animation_source);
+        shell->animation_source = 0;
+    }
+}
+
 static gboolean handle_key(GtkWidget *widget, GdkEventKey *event, gpointer data)
 {
     (void)widget;
@@ -376,7 +450,15 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_window_set_default_size(GTK_WINDOW(shell->window), 1366, 768);
     gtk_window_fullscreen(GTK_WINDOW(shell->window));
     g_signal_connect(shell->window, "key-press-event", G_CALLBACK(handle_key), shell);
+    g_signal_connect(shell->window, "destroy", G_CALLBACK(stop_background_animation), shell);
 
+    GtkWidget *overlay = gtk_overlay_new();
+    shell->background = gtk_drawing_area_new();
+    gtk_widget_set_name(shell->background, "xmb-background");
+    gtk_widget_set_hexpand(shell->background, TRUE);
+    gtk_widget_set_vexpand(shell->background, TRUE);
+    g_signal_connect(shell->background, "draw", G_CALLBACK(draw_background), shell);
+    gtk_container_add(GTK_CONTAINER(overlay), shell->background);
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     GtkWidget *brand = gtk_label_new("SGBU");
@@ -414,12 +496,17 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_widget_set_halign(footer, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(content, GTK_ALIGN_START);
     gtk_widget_set_vexpand(content, TRUE);
-    gtk_widget_set_size_request(top_space, -1, 76);
-    gtk_widget_set_size_request(shell->app_scroller, 520, 430);
-    gtk_widget_set_size_request(details, 420, 220);
-    gtk_widget_set_margin_start(content, 260);
-    gtk_widget_set_margin_top(content, 24);
+    gtk_widget_set_size_request(top_space, -1, 36);
+    gtk_widget_set_size_request(shell->app_scroller, 360, 300);
+    gtk_widget_set_hexpand(shell->app_scroller, TRUE);
+    gtk_widget_set_size_request(details, 300, 180);
+    gtk_widget_set_margin_start(content, 32);
+    gtk_widget_set_margin_end(content, 32);
+    gtk_widget_set_margin_top(content, 14);
     gtk_widget_set_margin_bottom(footer, 28);
+    gtk_label_set_line_wrap(GTK_LABEL(shell->selected_description), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(shell->selected_name), 0.0);
+    gtk_label_set_xalign(GTK_LABEL(shell->selected_description), 0.0);
     gtk_container_set_border_width(GTK_CONTAINER(header), 24);
     gtk_container_set_border_width(GTK_CONTAINER(shell->category_bar), 16);
     gtk_container_set_border_width(GTK_CONTAINER(details), 16);
@@ -453,18 +540,20 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_box_pack_start(GTK_BOX(root), shell->category_name, FALSE, FALSE, 0);
 
     gtk_container_add(GTK_CONTAINER(shell->app_scroller), shell->app_column);
-    gtk_box_pack_start(GTK_BOX(content), shell->app_scroller, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), shell->app_scroller, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(details), shell->selected_name, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(details), shell->selected_description, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(details), shell->app_count, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), details, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(root), content, TRUE, TRUE, 0);
     gtk_box_pack_end(GTK_BOX(root), footer, FALSE, FALSE, 0);
-    gtk_container_add(GTK_CONTAINER(shell->window), root);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), root);
+    gtk_container_add(GTK_CONTAINER(shell->window), overlay);
 
     GtkCssProvider *css = gtk_css_provider_new();
     const char *style =
-        "#sgbu-shell { background: linear-gradient(155deg, #7185b3 0%, #55558f 34%, #312957 67%, #604575 100%); color: #f4f5ff; }"
+        "#sgbu-shell { background: transparent; color: #f4f5ff; }"
+        "#xmb-background { background: transparent; }"
         "#topbar { background: transparent; color: #eef0ff; }"
         "#brand { color: #f8f8ff; font-size: 17px; font-weight: bold; }"
         "#subtitle, #footer { color: rgba(235, 239, 255, 0.72); font-size: 10px; }"
@@ -490,6 +579,7 @@ static void activate(GtkApplication *application, gpointer data)
 
     update_clock(shell->clock);
     g_timeout_add_seconds(30, update_clock, shell->clock);
+    shell->animation_source = g_timeout_add(50, animate_background, shell);
     show_category(shell, 0);
     set_active_category_style(shell);
     gtk_widget_show_all(shell->window);

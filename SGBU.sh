@@ -427,7 +427,7 @@ if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
     XMB_BUILD=$(mktemp "${TMPDIR:-/tmp}/sgbu-xmb-shell.XXXXXX")
     if cc -O2 -Wall -Wextra $(pkg-config --cflags gtk+-3.0 gio-unix-2.0 garcon-1) \
         "$SCRIPT_DIR/xmb-shell.c" -o "$XMB_BUILD" \
-        $(pkg-config --libs gtk+-3.0 gio-unix-2.0 garcon-1); then
+        $(pkg-config --libs gtk+-3.0 gio-unix-2.0 garcon-1) -lm; then
         sudo install -m 755 "$XMB_BUILD" "$XMB_SHELL"
         echo -e "${GREEN}Native XMB shell installed to $XMB_SHELL.${NC}"
     else
