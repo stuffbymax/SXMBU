@@ -15,10 +15,11 @@ set -euo pipefail
 # CONFIGURATION & PATHS
 # -------------------------------
 USER_NAME="$(whoami)"
-BOOTMENU="/usr/local/bin/xmb-boot"
+BOOTMENU="/usr/local/bin/bootmenu.sh"
 GAMEPAD_PYTHON="/usr/local/bin/gamepad_to_keys.py"
-# DIAGNOSTIC="/usr/local/bin/diagnostic.sh"
-XMB_SHELL="/usr/local/bin/xmb-shell"
+DIAGNOSTIC="/usr/local/bin/diagnostic.sh"
+XMB_UI="/usr/local/bin/sgbu-xmb-ui.sh"
+XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
 LOG_FILE="$HOME/install_log.txt"
 
 # RetroArch core download: ask (default), or force with a flag / env var.
@@ -63,7 +64,7 @@ uninstall_sgbu() {
     [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]] || return 1
 
     local -a installed_files=(
-        "$BOOTMENU" "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_SHELL"
+        "$BOOTMENU" "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_UI" "$XMB_SHELL"
         "/usr/local/bin/sgbu-xmb-desktop.sh"
         "/usr/local/bin/sgbu-gyro-sensor.py"
     )
@@ -423,7 +424,7 @@ pkg_install_optional "${BASE_PKGS[@]}"
 echo -e "${YELLOW}Building the native GTK/X11 XMB shell...${NC}"
 if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
     pkg-config --exists gtk+-3.0 gio-unix-2.0 garcon-1; then
-    XMB_BUILD=$(mktemp "${TMPDIR:-/tmp}/xmb-shell.XXXXXX")
+    XMB_BUILD=$(mktemp "${TMPDIR:-/tmp}/sgbu-xmb-shell.XXXXXX")
     if cc -O2 -Wall -Wextra $(pkg-config --cflags gtk+-3.0 gio-unix-2.0 garcon-1) \
         "$SCRIPT_DIR/xmb-shell.c" -o "$XMB_BUILD" \
         $(pkg-config --libs gtk+-3.0 gio-unix-2.0 garcon-1) -lm; then
@@ -934,7 +935,8 @@ sudo install -d -m 755 /etc/sgbu
 printf '%s\n' "$SPLASH_ENABLED" | sudo tee /etc/sgbu/splash.conf >/dev/null
 
 sudo rm -f /usr/local/bin/stick-calibrate.py
-sudo rm -f /usr/local/bin/sgbu-xmb-ui.sh
+sudo install -m 755 "$SCRIPT_DIR/xmb-ui.sh" "$XMB_UI"
+[ -f "$SCRIPT_DIR/sgbu-friends.py" ] && sudo install -m 755 "$SCRIPT_DIR/sgbu-friends.py" /usr/local/bin/sgbu-friends.py
 sudo rm -f /usr/local/bin/sgbu-xmb-desktop.sh
 if [ -f "$SCRIPT_DIR/gyro-sensor.py" ]; then
     sudo install -m 755 "$SCRIPT_DIR/gyro-sensor.py" /usr/local/bin/sgbu-gyro-sensor.py
@@ -949,7 +951,8 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 MAPPER="/usr/local/bin/gamepad_to_keys.py"
-XMB_SHELL="/usr/local/bin/xmb-shell"
+XMB_UI="/usr/local/bin/sgbu-xmb-ui.sh"
+XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
 export SGBU_GYRO_SENSOR="/usr/local/bin/sgbu-gyro-sensor.py"
 MAPPER_PID=""
 
@@ -1063,7 +1066,6 @@ if [ -x "$XMB_SHELL" ] && command -v startxfce4 >/dev/null 2>&1; then
     rc=\$?
     kill "\$session_pid" 2>/dev/null || true
     wait "\$session_pid" 2>/dev/null || true
-fi
 exit "\$rc"
 XMBRC
     chmod 700 "$session_file"
@@ -1388,7 +1390,7 @@ XINITRC
     esac
 done
 BOOTMENU_EOF
-sudo install -m 755 "$SCRIPT_DIR/bootmenu.sh" "$BOOTMENU"
+sudo chmod +x "$BOOTMENU"
 
 # -------------------------------
 # 10. DIAGNOSTIC SCRIPT
@@ -1649,7 +1651,7 @@ echo -e "   Distro: $DISTRO"
 echo -e "================================================${NC}"
 echo -e "${GREEN}✓${NC} Boot menu:   $BOOTMENU"
 echo -e "${GREEN}✓${NC} Gamepad mapper: $GAMEPAD_PYTHON (evdev only, no AUR uinput package needed)"
-echo -e "${GREEN}✓${NC} XMB shell:   $XMB_SHELL"
+echo -e "${GREEN}✓${NC} XMB UI:      $XMB_UI (UI moved out of the SGBU core script)"
 echo -e "${GREEN}✓${NC} SGBU splash: $SPLASH_ENABLED"
 echo -e "${GREEN}✓${NC} Steam:       installed (GamepadUI enabled)"
 echo -e "${GREEN}✓${NC} Vulkan:      choice applied (option $VULKAN_CHOICE)"
