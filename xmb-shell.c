@@ -9,7 +9,7 @@
  *   Cross=Enter  Circle=Esc  Triangle=Space  Square=Backspace
  *   L1=Tab  R1=F1  Select=F4  Start=F5  D-pad=arrows
  *
- * Settings live in ~/.config/sgbu/xmb.conf (KEY=VALUE, shared with xmb-ui.sh).
+ * Settings live in ~/.config/sgbu/xmb.conf (KEY=VALUE).
  */
 #include <gtk/gtk.h>
 #include <gio/gdesktopappinfo.h>
@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <signal.h>
 
 #define CFG "SGBU_XMB_"
 #define NPART 70
@@ -393,12 +394,46 @@ static void show_shell(Shell *sh)
     gtk_window_present(GTK_WINDOW(sh->win));
 }
 
+/* The gamepad->keyboard mapper must not run while a game/Steam reads the pad itself.
+ * Matches processes whose command line contains the script name (python3 .../gamepad_to_keys.py). */
+static int mapper_find(gboolean kill_them)
+{
+    GDir *d = g_dir_open("/proc", 0, NULL);
+    if (!d) return 0;
+    int n = 0;
+    const char *e;
+    pid_t self = getpid();
+    while ((e = g_dir_read_name(d))) {
+        if (!g_ascii_isdigit(e[0]) || atoi(e) == self) continue;
+        char *p = g_strdup_printf("/proc/%s/cmdline", e), *c = NULL;
+        gsize len = 0;
+        if (g_file_get_contents(p, &c, &len, NULL) && len) {
+            for (gsize i = 0; i + 1 < len; i++) if (c[i] == 0) c[i] = ' ';
+            if (g_strstr_len(c, len, "gamepad_to_keys.py")) { n++; if (kill_them) kill(atoi(e), SIGTERM); }
+        }
+        g_free(c); g_free(p);
+    }
+    g_dir_close(d);
+    return n;
+}
+
+static void mapper_ctl(gboolean start)
+{
+    const char *m = g_getenv("SGBU_MAPPER") ? g_getenv("SGBU_MAPPER") : "/usr/local/bin/gamepad_to_keys.py";
+    if (!g_file_test(m, G_FILE_TEST_IS_EXECUTABLE)) return;
+    if (!start) { mapper_find(TRUE); return; }
+    if (mapper_find(FALSE)) return;
+    char *argv[] = { (char *)m, NULL };
+    g_spawn_async(NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+}
+
 typedef struct { Shell *sh; gboolean quit_after; } WaitCtx;
 static void wait_done(GObject *src, GAsyncResult *res, gpointer data)
 {
     WaitCtx *w = data;
     g_subprocess_wait_finish(G_SUBPROCESS(src), res, NULL);
     g_object_unref(src);
+    mapper_ctl(TRUE);
     if (w->quit_after) g_application_quit(w->sh->app);
     else show_shell(w->sh);
     g_free(w);
@@ -417,6 +452,7 @@ static gboolean spawn_shell_cmd(Shell *sh, const char *cmd, gboolean hide_and_wa
     if (hide_and_wait) {
         WaitCtx *w = g_new0(WaitCtx, 1);
         w->sh = sh; w->quit_after = quit_after;
+        mapper_ctl(FALSE);
         gtk_widget_hide(sh->win);
         g_subprocess_wait_async(p, NULL, wait_done, w);
     } else
@@ -1034,7 +1070,7 @@ static Menu *build_game_settings(Shell *sh, Item *it)
     m_func(m, "Launch Steam Desktop Mode", "steam", "The normal desktop Steam window", func_steam, "desktop");
     m_choice(m, "Default Steam Launch Mode", "preferences-system", "bigpicture or desktop", "STEAM_LAUNCH", "bigpicture|desktop", "bigpicture");
     m_choice(m, "Steam Startup Behaviour", "preferences-system", "Start Steam automatically when SGBU starts", "STEAM_STARTUP", "manual|bigpicture|desktop", "manual");
-    m_toggle(m, "Return to SGBU After Steam Exits", "go-previous", "OFF closes SGBU when Steam exits", "STEAM_RETURN", "on");
+    m_toggle(m, "Return to SGBU After Steam Exits", "go-previous", "OFF logs out to the login screen when Steam exits", "STEAM_RETURN", "on");
     if (!find_steam()) m_note(m, "Steam is not installed", "dialog-warning", "Install Steam to use these options");
     return m;
 }
@@ -1362,8 +1398,8 @@ static Menu *build_users_root(Shell *sh)
     g_free(l); g_free(d);
     m_cmd(m, "User Management", "system-users", "Opens the desktop's account settings",
         "gnome-control-center user-accounts\nusers-admin\nsystemsettings kcm_users\nxfce4-settings-manager", 0);
-    m_cmd(m, "Switch User", "system-switch-user", "", "dm-tool switch-to-greeter\ngdmflexiserver", F_QUIET);
-    add_item(m, "Log Out", "system-log-out", "Leave the XMB and return to the boot menu", A_QUIT);
+    add_item(m, "Switch User", "system-switch-user", "End this session and return to the login screen", A_QUIT);
+    add_item(m, "Log Out", "system-log-out", "End this session and return to the login screen", A_QUIT);
     m_cmd(m, "Restart System", "system-reboot", "", "systemctl reboot", F_CONFIRM);
     m_cmd(m, "Turn Off System", "system-shutdown", "", "systemctl poweroff", F_CONFIRM);
     return m;
@@ -2081,7 +2117,7 @@ static void open_quick_menu(Shell *sh)
     Item *x = m_cmd(o, "Restart System", NULL, "", "systemctl reboot", F_CONFIRM);
     (void)x;
     m_cmd(o, "Turn Off System", NULL, "", "systemctl poweroff", F_CONFIRM);
-    m_func(o, "Exit to SGBU", NULL, "", f_quit, NULL);
+    m_func(o, "Log Out", NULL, "", f_quit, NULL);
     open_overlay(sh, o);
 }
 

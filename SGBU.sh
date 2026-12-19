@@ -15,11 +15,10 @@ set -euo pipefail
 # CONFIGURATION & PATHS
 # -------------------------------
 USER_NAME="$(whoami)"
-BOOTMENU="/usr/local/bin/bootmenu.sh"
 GAMEPAD_PYTHON="/usr/local/bin/gamepad_to_keys.py"
 DIAGNOSTIC="/usr/local/bin/diagnostic.sh"
-XMB_UI="/usr/local/bin/sgbu-xmb-ui.sh"
 XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
+LOGIN_INSTALLER_DIR_NAME="login"
 LOG_FILE="$HOME/install_log.txt"
 
 # RetroArch core download: ask (default), or force with a flag / env var.
@@ -58,48 +57,25 @@ NC='\033[0m'
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 uninstall_sgbu() {
-    echo -e "${YELLOW}This removes the SGBU boot menu and its installed system files.${NC}"
+    echo -e "${YELLOW}This removes the SGBU login manager, XMB shell and their installed system files.${NC}"
     echo "Installed packages, user configs, group memberships, Bluetooth state, bootloader settings, and Plymouth/initramfs settings are left unchanged."
     read -r -p "Continue with SGBU uninstall? [y/N]: " answer
     [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]] || return 1
 
     local -a installed_files=(
-        "$BOOTMENU" "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_UI" "$XMB_SHELL"
-        "/usr/local/bin/sgbu-xmb-desktop.sh"
+        "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_SHELL"
         "/usr/local/bin/sgbu-gyro-sensor.py"
+        # files from older TTY-menu releases
+        "/usr/local/bin/bootmenu.sh" "/usr/local/bin/sgbu-xmb-ui.sh" "/usr/local/bin/sgbu-xmb-desktop.sh"
     )
     sudo rm -f -- "${installed_files[@]}"
     sudo rm -f /etc/sgbu/splash.conf
 
-    local trigger='[ "$(tty)" = "/dev/tty1" ] && exec /usr/local/bin/bootmenu.sh'
-    local profile temporary_file
-    for profile in "$HOME/.bash_profile" "$HOME/.profile"; do
-        [ -f "$profile" ] || continue
-        temporary_file=$(mktemp "${profile}.sgbu.XXXXXX") || continue
-        awk -v trigger="$trigger" '$0 != trigger' "$profile" > "$temporary_file"
-        if ! cmp -s -- "$profile" "$temporary_file"; then
-            chmod --reference="$profile" "$temporary_file"
-            mv -f -- "$temporary_file" "$profile"
-        else
-            rm -f -- "$temporary_file"
-        fi
-    done
-
-    local override="/etc/systemd/system/getty@tty1.service.d/override.conf"
-    if sudo test -f "$override"; then
-        if sudo awk '
-            NR == 1 && $0 == "[Service]" { valid = 1; next }
-            NR == 2 && $0 == "ExecStart=" { next }
-            NR == 3 && $0 ~ /^ExecStart=-\/sbin\/agetty --autologin [^ ]+ --noclear %I \$TERM$/ { next }
-            { valid = 0 }
-            END { if (NR != 3 || !valid) exit 1 }
-        ' "$override"; then
-            sudo rm -f -- "$override"
-            sudo rmdir /etc/systemd/system/getty@tty1.service.d 2>/dev/null || true
-            sudo systemctl daemon-reload 2>/dev/null || true
-        else
-            echo "Kept the TTY1 systemd override because it does not exactly match the SGBU-generated file."
-        fi
+    # login manager (service, PAM, greeter) + undo of any old TTY1 autologin setup
+    if [ -f "$SCRIPT_DIR/login/install-login.sh" ]; then
+        bash "$SCRIPT_DIR/login/install-login.sh" uninstall
+    else
+        echo "login/install-login.sh not found next to SGBU.sh; skipping login manager removal."
     fi
 
     local modules_file="/etc/modules-load.d/uinput.conf"
@@ -118,29 +94,9 @@ uninstall_sgbu() {
         sudo udevadm trigger 2>/dev/null || true
     fi
 
-    local inittab="/etc/inittab"
-    local inittab_original="/etc/sgbu/inittab.original"
-    local inittab_temporary="/etc/inittab.sgbu.tmp"
-    if sudo test -f /etc/sgbu/inittab.managed && sudo test -s "$inittab_original" &&
-        sudo grep -Eq '^c1:.*agetty --autologin [^ ]+ --noclear tty1 38400 linux$' "$inittab"; then
-        if sudo cp -p "$inittab" "$inittab_temporary" && sudo awk '
-            BEGIN { if ((getline original < "/etc/sgbu/inittab.original") <= 0) exit 2 }
-            /^c1:.*agetty --autologin [^ ]+ --noclear tty1 38400 linux$/ { print original; restored++; next }
-            { print }
-            END { if (restored != 1) exit 1 }
-        ' "$inittab" | sudo tee "$inittab_temporary" >/dev/null; then
-            sudo mv -f -- "$inittab_temporary" "$inittab"
-            sudo rm -f /etc/sgbu/inittab.original /etc/sgbu/inittab.managed
-        else
-            sudo rm -f "$inittab_temporary"
-            echo "Could not safely restore /etc/inittab; the SGBU original is retained in /etc/sgbu/inittab.original."
-        fi
-    elif sudo test -f "$inittab" && sudo grep -Eq '^c1:.*agetty --autologin [^ ]+ --noclear tty1 38400 linux$' "$inittab"; then
-        echo "Review /etc/inittab manually; this SGBU autologin entry has no saved original line."
-    fi
     sudo rmdir /etc/sgbu 2>/dev/null || true
 
-    echo -e "${GREEN}SGBU executables and boot trigger removed.${NC}"
+    echo -e "${GREEN}SGBU executables and login manager removed.${NC}"
     echo "Review /etc/default/grub, boot entries, and /usr/share/plymouth/themes/sgbu manually if you want to undo those optional changes."
     echo "User configs and installed packages were preserved."
 }
@@ -238,23 +194,23 @@ pkgs_base() {
             # Arch packages (they don't exist in repos or AUR under that name) - dropped.
             # retroarch-assets-ozone ships with RetroArch by default and IS a real package.
             echo "bluez bluez-utils retroarch retroarch-assets-ozone \
-                  xorg-server xorg-xinit xorg-xinput xorg-xrandr unzip zip \
-                  dialog antimicrox onboard \
+                  xorg-server xorg-xinput xorg-xrandr xorg-xset pam unzip zip \
+                  antimicrox onboard \
                   python-evdev gtk3 gcc pkgconf garcon xfce4 \
                   wget curl neovim tmux rfkill"
             ;;
         debian)
             echo "bluez bluez-utils retroarch \
-                  xorg xinit xinput x11-xserver-utils \
-                  dialog antimicrox onboard \
+                  xorg xinput x11-xserver-utils libpam0g-dev \
+                  antimicrox onboard \
                   python3-evdev libgtk-3-dev libgarcon-1-0-dev gcc pkg-config xfce4 \
                   wget curl unzip zip neovim tmux rfkill antimicrox"
             ;;
         gentoo)
             echo "net-wireless/bluez \
                   games-emulation/retroarch \
-                  x11-base/xorg-server x11-apps/xinit x11-apps/xinput x11-apps/xrandr \
-                  dev-util/dialog games-util/antimicrox app-accessibility/onboard \
+                  x11-base/xorg-server x11-apps/xinput x11-apps/xrandr x11-apps/xset sys-libs/pam \
+                  games-util/antimicrox app-accessibility/onboard \
                   dev-python/evdev x11-libs/gtk+ xfce-base/garcon sys-devel/gcc virtual/pkgconfig xfce-base/xfce4-meta \
                   net-misc/wget net-misc/curl app-arch/unzip app-editors/neovim app-misc/tmux \
                   sys-apps/rfkill"
@@ -431,24 +387,27 @@ if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
         sudo install -m 755 "$XMB_BUILD" "$XMB_SHELL"
         echo -e "${GREEN}Native XMB shell installed to $XMB_SHELL.${NC}"
     else
-        echo -e "${YELLOW}Native shell build failed; bootmenu will use the terminal XMB UI.${NC}"
+        rm -f "$XMB_BUILD"
+        echo -e "${RED}The XMB shell failed to build; SGBU is graphical only and cannot continue.${NC}"
+        exit 1
     fi
     rm -f "$XMB_BUILD"
 else
-    echo -e "${YELLOW}C compiler, GTK3, or XFCE Garcon development files unavailable; bootmenu will use the terminal XMB UI.${NC}"
+    echo -e "${RED}A C compiler, GTK3 and XFCE Garcon development files are required (SGBU has no terminal fallback).${NC}"
+    exit 1
 fi
 
+[ -f "$SCRIPT_DIR/sgbu-friends.py" ] && sudo install -m 755 "$SCRIPT_DIR/sgbu-friends.py" /usr/local/bin/sgbu-friends.py
+
 # -------------------------------
-# 3B. FULL-COLOUR BOOT UI (cage = tiny Wayland kiosk, foot = truecolor terminal)
-# The raw Linux console can't do truecolor, so the XMB is drawn inside these.
-# If they fail to install, the boot menu falls back to the console UI.
+# 3B. LOGIN MANAGER (sgbu-dm + sgbu-greeter + sgbu-session)
+# Replaces the old TTY1 autologin / boot menu: a PS3-style GTK3 user-select screen.
 # -------------------------------
-echo -e "${YELLOW}Installing cage + foot for the full-colour boot UI...${NC}"
-case "$DISTRO" in
-    arch)   pkg_install_optional cage foot ttf-dejavu ;;
-    debian) pkg_install_optional cage foot fonts-dejavu-core ;;
-    gentoo) pkg_install_optional gui-wm/cage gui-apps/foot media-fonts/dejavu ;;
-esac
+if [ ! -f "$SCRIPT_DIR/login/install-login.sh" ]; then
+    echo -e "${RED}login/ directory not found next to SGBU.sh - run the installer from a full clone of the repo.${NC}"
+    exit 1
+fi
+bash "$SCRIPT_DIR/login/install-login.sh" install || { echo -e "${RED}Login manager installation failed.${NC}"; exit 1; }
 
 # -------------------------------
 # 4. INSTALL VULKAN PACKAGES
@@ -920,479 +879,6 @@ EOF
 sudo chmod +x "$GAMEPAD_PYTHON"
 
 # -------------------------------
-# 9. BOOT MENU
-# -------------------------------
-echo -e "${YELLOW}Creating Boot Menu...${NC}"
-while true; do
-    read -r -p "Enable the SGBU splash screen before the XMB UI? [y/N]: " SPLASH_CHOICE
-    case "${SPLASH_CHOICE,,}" in
-        y|yes) SPLASH_ENABLED=yes; break ;;
-        n|no|"") SPLASH_ENABLED=no; break ;;
-        *) echo "Please answer yes or no." ;;
-    esac
-done
-sudo install -d -m 755 /etc/sgbu
-printf '%s\n' "$SPLASH_ENABLED" | sudo tee /etc/sgbu/splash.conf >/dev/null
-
-sudo rm -f /usr/local/bin/stick-calibrate.py
-sudo install -m 755 "$SCRIPT_DIR/xmb-ui.sh" "$XMB_UI"
-[ -f "$SCRIPT_DIR/sgbu-friends.py" ] && sudo install -m 755 "$SCRIPT_DIR/sgbu-friends.py" /usr/local/bin/sgbu-friends.py
-sudo rm -f /usr/local/bin/sgbu-xmb-desktop.sh
-if [ -f "$SCRIPT_DIR/gyro-sensor.py" ]; then
-    sudo install -m 755 "$SCRIPT_DIR/gyro-sensor.py" /usr/local/bin/sgbu-gyro-sensor.py
-else
-    echo -e "${YELLOW}!${NC} gyro-sensor.py not found next to this script - skipping (particles will just drift)."
-fi
-sudo tee "$BOOTMENU" >/dev/null << 'BOOTMENU_EOF'
-#!/usr/bin/env bash
-
-RED='\033[0;31m'
-CYAN='\033[0;36m'
-NC='\033[0m'
-
-MAPPER="/usr/local/bin/gamepad_to_keys.py"
-XMB_UI="/usr/local/bin/sgbu-xmb-ui.sh"
-XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
-export SGBU_GYRO_SENSOR="/usr/local/bin/sgbu-gyro-sensor.py"
-MAPPER_PID=""
-
-# --- SGBU fancy UI helpers ---------------------------------------------------
-# The raw Linux console has no truecolor. When cage + foot are installed, the
-# XMB is drawn inside a tiny fullscreen Wayland kiosk instead, which gives the
-# full-colour gradient and unicode icons. Falls back to the console UI.
-have_fancy_ui() {
-    [ "${TERM:-}" = "linux" ] || return 1
-    [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
-    [ -z "${SGBU_FORCE_TTY_UI:-}" ] || return 1
-    command -v cage >/dev/null 2>&1 && command -v foot >/dev/null 2>&1
-}
-
-# Sets $CHOICE. Returns non-zero if nothing was chosen (Esc / q).
-pick_choice() {
-    CHOICE=""
-    if have_fancy_ui; then
-        local out rc_file ui_rc
-        out="$(mktemp)"; rc_file="$out.rc"
-        rm -f "$rc_file"
-        cage -s -- foot --fullscreen --font="${SGBU_FONT:-DejaVu Sans Mono:size=14}" \
-            bash -c 'o=$1; shift; sleep 0.7; "$@" > "$o"; echo $? > "$o.rc"' \
-            _ "$out" "$XMB_UI" --menu "${ITEMS[@]}" >/dev/null 2>&1 || true
-        if [ -e "$rc_file" ]; then
-            CHOICE="$(cat "$out" 2>/dev/null)"
-            ui_rc="$(cat "$rc_file" 2>/dev/null)"
-            rm -f "$out" "$rc_file"
-            [ "${ui_rc:-1}" = "0" ] && [ -n "$CHOICE" ]
-            return
-        fi
-        rm -f "$out" "$rc_file"
-        SGBU_FORCE_TTY_UI=1   # cage/foot did not start: use the console UI from now on
-    fi
-    CHOICE=$("$XMB_UI" --menu "${ITEMS[@]}")
-}
-
-# RetroArch needs a display server (it can't open a window on the bare console).
-launch_retroarch() {
-    local ra rc
-    local -a cfg=()
-    ra="$(command -v retroarch)" || return 1
-    [ -f "$HOME/.config/retroarch/retroarch.cfg" ] && cfg=(--config "$HOME/.config/retroarch/retroarch.cfg")
-    {
-        echo "=== $(date '+%F %T') launching RetroArch ==="
-        if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-            "$ra" -f "${cfg[@]}"
-        elif command -v xinit >/dev/null 2>&1; then
-            xinit "$ra" -f "${cfg[@]}" -- :0 vt"${XDG_VTNR:-1}"
-        elif command -v cage >/dev/null 2>&1; then
-            cage -s -- "$ra" -f "${cfg[@]}"
-        else
-            "$ra" -f "${cfg[@]}"
-        fi
-    } 2>&1 | tee -a "$HOME/retroarch.log"
-    rc=${PIPESTATUS[0]}
-    if [ "$rc" -ne 0 ]; then
-        clear
-        echo -e "${RED}RetroArch exited with an error (code $rc). Last log lines:${NC}"
-        tail -n 15 "$HOME/retroarch.log"
-        read -rp "Press Enter to return to the menu..."
-    fi
-}
-
-show_splash() {
-    local enabled=no
-    if [ -r /etc/sgbu/splash.conf ]; then
-        IFS= read -r enabled < /etc/sgbu/splash.conf || true
-    fi
-    [ "$enabled" = yes ] || return 0
-
-    clear
-    if [ -r /etc/sgbu/splash.txt ]; then
-        cat /etc/sgbu/splash.txt
-    elif command -v figlet >/dev/null 2>&1; then
-        figlet -f slant "SGBU" 2>/dev/null || echo "SGBU"
-    else
-        printf '================================\n'
-        printf '   SIMPLE GAME BOOT UTILITY\n'
-        printf '================================\n'
-    fi
-    printf '\033[0;36mSGBU | SYSTEM OS\033[0m\n'
-    sleep 1
-}
-
-launch_xmb_shell() {
-    local session_file rc
-    if [ ! -x "$XMB_SHELL" ]; then
-        echo -e "${RED}Native XMB shell is not installed; install GTK3 and Garcon development files and rerun SGBU.${NC}"
-        return 1
-    fi
-    if [ -n "${DISPLAY:-}" ]; then
-        GDK_BACKEND=x11 "$XMB_SHELL"
-        return $?
-    fi
-    if ! command -v xinit >/dev/null 2>&1 || ! command -v startxfce4 >/dev/null 2>&1; then
-        echo -e "${RED}Native XMB needs Xinit and XFCE; using the terminal menu instead.${NC}"
-        return 1
-    fi
-
-    session_file=$(mktemp "$HOME/.sgbu-xmb-xinitrc.XXXXXX") || return 1
-    cat > "$session_file" <<XMBRC
-#!/usr/bin/env bash
-xset s off
-xset -dpms
-if [ -x "$XMB_SHELL" ] && command -v startxfce4 >/dev/null 2>&1; then
-    startxfce4 &
-    session_pid=\$!
-    sleep 1
-    GDK_BACKEND=x11 "$XMB_SHELL"
-    rc=\$?
-    kill "\$session_pid" 2>/dev/null || true
-    wait "\$session_pid" 2>/dev/null || true
-exit "\$rc"
-XMBRC
-    chmod 700 "$session_file"
-    xinit "$session_file" -- :0 vt"${XDG_VTNR:-1}"
-    rc=$?
-    rm -f "$session_file"
-    return "$rc"
-}
-
-cleanup() {
-    if [ -n "$MAPPER_PID" ]; then
-        kill "$MAPPER_PID" 2>/dev/null || true
-    fi
-}
-trap cleanup EXIT
-
-show_splash
-
-# Nicer console font on the raw TTY (best effort, needs terminus-font)
-if [ "${TERM:-}" = "linux" ] && command -v setfont >/dev/null 2>&1; then
-    setfont ter-v20b 2>/dev/null || setfont ter-v16b 2>/dev/null || true
-fi
-
-detect_sessions() {
-    for f in /usr/share/xsessions/*.desktop /usr/share/wayland-sessions/*.desktop; do
-        [ -f "$f" ] || continue
-        name=$(grep '^Name=' "$f" | head -n1 | cut -d= -f2)
-        exec=$(grep '^Exec=' "$f" | head -n1 | cut -d= -f2)
-        [[ -n "$name" && -n "$exec" ]] && echo "$name|$exec"
-    done
-}
-
-detect_steam() {
-    for steam_path in "$HOME/.steam/steam/steam.sh" "/usr/bin/steam" "/usr/games/steam"; do
-        [ -x "$steam_path" ] && echo "$steam_path" && return 0
-    done
-    return 1
-}
-
-launch_steam_xinitrc() {
-    local steam_flag="$1"
-
-    pkill -f gamepad_to_keys.py || true
-
-    mkdir -p "$HOME/.config/openbox"
-    cat > "$HOME/.config/openbox/rc.xml" <<'OBCONF'
-<?xml version="1.0" encoding="UTF-8"?>
-<openbox_config xmlns="http://openbox.org/3.4/rc"
-                xmlns:xi="http://www.w3.org/2001/XInclude">
-
-  <resistance>
-    <strength>10</strength>
-    <screen_edge_strength>20</screen_edge_strength>
-  </resistance>
-
-  <focus>
-    <focusNew>yes</focusNew>
-    <followMouse>no</followMouse>
-    <focusLast>yes</focusLast>
-    <underMouse>no</underMouse>
-    <focusDelay>200</focusDelay>
-    <raiseOnFocus>no</raiseOnFocus>
-  </focus>
-
-  <desktops>
-    <number>1</number>
-    <firstdesk>1</firstdesk>
-    <names><name>Steam</name></names>
-    <popupTime>0</popupTime>
-  </desktops>
-
-  <theme>
-    <keepBorder>no</keepBorder>
-  </theme>
-
-  <applications>
-    <!-- Force Steam GamepadUI fullscreen, no borders, no titlebar -->
-    <application class="steam" name="steam">
-      <decor>no</decor>
-      <fullscreen>yes</fullscreen>
-      <maximized>yes</maximized>
-      <layer>normal</layer>
-      <focus>yes</focus>
-    </application>
-    <!-- Catch any other Steam windows (e.g. updates, popups) -->
-    <application class="*">
-      <decor>no</decor>
-      <maximized>yes</maximized>
-    </application>
-  </applications>
-
-  <!-- Disable right-click desktop menu -->
-  <menu>
-    <hideDelay>200</hideDelay>
-    <middle>no</middle>
-    <submenuShowDelay>100</submenuShowDelay>
-    <applicationIcons>no</applicationIcons>
-    <manageDesktops>no</manageDesktops>
-  </menu>
-
-</openbox_config>
-OBCONF
-
-    cat > "$HOME/.xinitrc" <<XINITRC
-#!/bin/sh
-
-# Disable screen blanking and power saving
-xset s off
-xset -dpms
-xset s noblank
-
-# Hide the cursor after 1 second of inactivity
-command -v unclutter >/dev/null && unclutter -idle 1 -root &
-
-# Environment
-export SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0
-export STEAM_FORCE_DESKTOPUI_SCALING=1
-export STEAM_GAMEPADUI=1
-
-# Force correct resolution
-if command -v xrandr >/dev/null; then
-    PRIMARY=\$(xrandr --query | awk '/ connected primary/ {print \$1; exit}')
-    [ -z "\$PRIMARY" ] && PRIMARY=\$(xrandr --query | awk '/ connected/ {print \$1; exit}')
-    if [ -n "\$PRIMARY" ]; then
-        MODE=\$(xrandr | awk '/\*/ {print \$1; exit}')
-        [ -n "\$MODE" ] && xrandr --output "\$PRIMARY" --mode "\$MODE"
-    fi
-fi
-
-# Start Openbox first, wait for it to be ready
-openbox &
-OB_PID=\$!
-sleep 1
-
-# Launch Steam under Openbox
-exec steam ${steam_flag}
-XINITRC
-
-    chmod +x "$HOME/.xinitrc"
-    startx -- :0 vt"${XDG_VTNR:-1}" 2>&1 | tee -a "$HOME/steam.log"
-
-    # Restart mapper after Steam exits
-    [ -x "$MAPPER" ] && { $MAPPER >/dev/null 2>&1 & MAPPER_PID=$!; }
-}
-
-# Start mapper
-if [ -x "$MAPPER" ]; then
-    $MAPPER >/dev/null 2>&1 &
-    MAPPER_PID=$!
-fi
-
-# Start the graphical XMB shell on the boot TTY. If it cannot start or is
-# closed, continue into the existing terminal boot menu below.
-if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    if [ -x "$XMB_SHELL" ]; then
-        launch_xmb_shell || true
-    else
-        echo -e "${RED}Native XMB shell unavailable; continuing with the terminal menu.${NC}"
-    fi
-fi
-
-while true; do
-    ITEMS=()
-    ACTIONS=()
-    i=1
-
-    ITEMS+=("$i" "APPLICATIONS|Launch Graphical XMB")
-    ACTIONS+=("xmb-shell")
-    ((i++))
-
-    if command -v retroarch >/dev/null; then
-        ITEMS+=("$i" "GAME|RetroArch")
-        ACTIONS+=("retroarch")
-        ((i++))
-    fi
-
-    STEAM=$(detect_steam || true)
-    if [ -n "$STEAM" ]; then
-        ITEMS+=("$i" "GAME|Steam (GamepadUI)")
-        ACTIONS+=("steam_gamepadui:$STEAM")
-        ((i++))
-
-        ITEMS+=("$i" "GAME|Steam (Desktop Mode)")
-        ACTIONS+=("steam_normal:$STEAM")
-        ((i++))
-    fi
-
-    while IFS='|' read -r name exec_cmd; do
-        ITEMS+=("$i" "SETTINGS|Desktop: $name")
-        ACTIONS+=("session:$exec_cmd")
-        ((i++))
-    done < <(detect_sessions)
-
-    ITEMS+=("$i" "NETWORK|Bluetooth Manager")
-    ACTIONS+=("bluetooth")
-    ((i++))
-
-    ITEMS+=("$i" "SETTINGS|Terminal")
-    ACTIONS+=("shell")
-    ((i++))
-
-    ITEMS+=("$i" "SETTINGS|Run Diagnostics")
-    ACTIONS+=("diagnostic")
-    ((i++))
-
-    ITEMS+=("setting-color" "SETTINGS|Background Color")
-    ACTIONS+=("setting-color")
-    ((i++))
-
-    ITEMS+=("setting-icons" "SETTINGS|Icon Set")
-    ACTIONS+=("setting-icons")
-    ((i++))
-
-    ITEMS+=("$i" "USERS|Restart System")
-    ACTIONS+=("reboot")
-    ((i++))
-
-    ITEMS+=("$i" "USERS|Turn Off System")
-    ACTIONS+=("shutdown")
-
-    pick_choice || { sleep 1; continue; }
-
-    case "$CHOICE" in
-        setting-*) continue ;;   # handled inside the XMB UI itself
-        ''|*[!0-9]*) continue ;;
-    esac
-    ACTION="${ACTIONS[$((CHOICE-1))]}"
-
-    case "$ACTION" in
-        xmb-shell)
-            launch_xmb_shell || read -rp "Press Enter to return to the menu..."
-            ;;
-
-        steam_gamepadui:*)
-            [ -n "$MAPPER_PID" ] && kill $MAPPER_PID 2>/dev/null
-            STEAM_BIN="${ACTION#steam_gamepadui:}"
-            launch_steam_xinitrc "-gamepadui" "-fullscreen" "$STEAM_BIN"
-            [ -x "$MAPPER" ] && { $MAPPER >/dev/null 2>&1 & MAPPER_PID=$!; }
-            ;;
-
-        steam_normal:*)
-            [ -n "$MAPPER_PID" ] && kill $MAPPER_PID 2>/dev/null
-            STEAM_BIN="${ACTION#steam_normal:}"
-            launch_steam_xinitrc "" "-fullscreen" "$STEAM_BIN"
-            [ -x "$MAPPER" ] && { $MAPPER >/dev/null 2>&1 & MAPPER_PID=$!; }
-            ;;
-
-        retroarch)
-            [ -n "$MAPPER_PID" ] && kill $MAPPER_PID 2>/dev/null
-            launch_retroarch
-            [ -x "$MAPPER" ] && { $MAPPER >/dev/null 2>&1 & MAPPER_PID=$!; }
-            ;;
-
-bluetooth)
-    [ -n "$MAPPER_PID" ] && kill $MAPPER_PID 2>/dev/null
-
-    if command -v blueman-manager >/dev/null; then
-        # Launch Openbox + blueman if no display is running
-        if [ -z "${DISPLAY:-}" ]; then
-            cat > "$HOME/.xinitrc.bt" <<'BTRC'
-#!/bin/sh
-xset s off
-xset -dpms
-openbox &
-sleep 0.5
-blueman-manager
-# Return to menu when window is closed
-BTRC
-            chmod +x "$HOME/.xinitrc.bt"
-            xinit "$HOME/.xinitrc.bt" -- :0 vt"${XDG_VTNR:-1}" 2>&1 | tee -a "$HOME/blueman.log"
-        else
-            # Display already running (e.g. called from within X session)
-            blueman-manager &
-            wait $!
-        fi
-    else
-        echo -e "${RED}blueman not found. Install it via your package manager.${NC}"
-        read -rp "Press Enter..."
-    fi
-
-    [ -x "$MAPPER" ] && { $MAPPER >/dev/null 2>&1 & MAPPER_PID=$!; }
-    ;;
-
-        session:*)
-            [ -n "$MAPPER_PID" ] && kill $MAPPER_PID 2>/dev/null
-            SESSION_EXEC="${ACTION#session:}"
-            # Pick up a bundled AntiMicroX profile if one was deployed by the installer
-            ANTIMICROX_PROFILE=$(find "$HOME/.config/antimicrox" -maxdepth 1 -type f \( -iname "*.amgp" -o -iname "*.gamecontroller.amgp" \) 2>/dev/null | head -n1)
-            cat > "$HOME/.xinitrc" << XINITRC
-#!/bin/bash
-export DISPLAY=:0
-export XAUTHORITY=\$HOME/.Xauthority
-if command -v antimicrox >/dev/null; then
-    if [ -n "$ANTIMICROX_PROFILE" ]; then
-        antimicrox --profile "$ANTIMICROX_PROFILE" --hidden &
-    else
-        antimicrox --hidden &
-    fi
-fi
-command -v onboard >/dev/null && onboard &
-exec $SESSION_EXEC
-XINITRC
-            chmod +x "$HOME/.xinitrc"
-            startx 2>&1 | tee -a "$HOME/xsession.log"
-            [ -x "$MAPPER" ] && { $MAPPER >/dev/null 2>&1 & MAPPER_PID=$!; }
-            ;;
-
-        shell)
-            clear
-            echo -e "${CYAN}Entering shell. Type 'exit' to return.${NC}"
-            bash
-            ;;
-
-        diagnostic)
-            clear
-            [ -x /usr/local/bin/diagnostic.sh ] && /usr/local/bin/diagnostic.sh || echo "Diagnostic not found"
-            read -rp "Press Enter to continue..."
-            ;;
-
-        reboot)  sudo reboot ;;
-        shutdown) sudo shutdown now ;;
-    esac
-done
-BOOTMENU_EOF
-sudo chmod +x "$BOOTMENU"
-
-# -------------------------------
 # 10. DIAGNOSTIC SCRIPT
 # -------------------------------
 echo -e "${YELLOW}Creating Diagnostic Script...${NC}"
@@ -1512,56 +998,14 @@ EOF
 sudo chmod +x "$DIAGNOSTIC"
 
 # -------------------------------
-# 11. AUTOLOGIN & SERVICE SETUP
+# 11. INIT SYSTEM DETECTION (the login service itself was enabled in step 3B)
 # -------------------------------
-
-# Detect init system
 use_systemd=false
 use_openrc=false
 if command -v systemctl >/dev/null 2>&1 && systemctl --version >/dev/null 2>&1; then
     use_systemd=true
 elif command -v rc-service >/dev/null 2>&1; then
     use_openrc=true
-fi
-
-if $use_systemd; then
-    echo -e "${YELLOW}Configuring Autologin on TTY1 (systemd)...${NC}"
-    sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
-    sudo tee /etc/systemd/system/getty@tty1.service.d/override.conf >/dev/null << EOF
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin $USER_NAME --noclear %I \$TERM
-EOF
-    sudo systemctl daemon-reload
-
-    for dm in gdm sddm lightdm lxdm; do
-        if systemctl is-enabled "$dm" >/dev/null 2>&1; then
-            sudo systemctl disable "$dm" 2>/dev/null && echo "Disabled $dm"
-        fi
-    done
-
-elif $use_openrc; then
-    echo -e "${YELLOW}Configuring Autologin on TTY1 (OpenRC / agetty)...${NC}"
-    # Gentoo / OpenRC: edit /etc/inittab to autologin
-    if [ -f /etc/inittab ]; then
-        if ! grep -q "autologin" /etc/inittab; then
-            if [ ! -e /etc/sgbu/inittab.original ]; then
-                sudo sed -n '/^c1:.*agetty.*tty1/ { p; q; }' /etc/inittab |
-                    sudo tee /etc/sgbu/inittab.original >/dev/null
-                if sudo test -s /etc/sgbu/inittab.original; then
-                    sudo touch /etc/sgbu/inittab.managed
-                else
-                    sudo rm -f /etc/sgbu/inittab.original
-                fi
-            fi
-            sudo sed -i "s|^c1:.*agetty.*tty1.*|c1:12345:respawn:/sbin/agetty --autologin $USER_NAME --noclear tty1 38400 linux|" /etc/inittab
-            echo -e "${GREEN}inittab updated for autologin.${NC}"
-        else
-            echo -e "${GREEN}Autologin already set in inittab.${NC}"
-        fi
-    else
-        echo -e "${YELLOW}Could not find /etc/inittab — configure autologin manually.${NC}"
-    fi
 fi
 
 # -------------------------------
@@ -1616,16 +1060,6 @@ run_ps4_fix() {
 run_ps4_fix
 
 # -------------------------------
-# 14. SHELL TRIGGER
-# -------------------------------
-TARGET_PROFILE="$HOME/.bash_profile"
-[[ ! -f "$TARGET_PROFILE" ]] && TARGET_PROFILE="$HOME/.profile"
-TRIGGER='[ "$(tty)" = "/dev/tty1" ] && exec /usr/local/bin/bootmenu.sh'
-if ! grep -q "bootmenu.sh" "$TARGET_PROFILE" 2>/dev/null; then
-    echo "$TRIGGER" >> "$TARGET_PROFILE"
-fi
-
-# -------------------------------
 # 15. RETROARCH CORES
 # -------------------------------
 if [ "$SKIP_CORES" = "yes" ]; then
@@ -1649,10 +1083,9 @@ echo -e "\n${CYAN}================================================"
 echo -e "   INSTALLATION COMPLETE"
 echo -e "   Distro: $DISTRO"
 echo -e "================================================${NC}"
-echo -e "${GREEN}✓${NC} Boot menu:   $BOOTMENU"
+echo -e "${GREEN}✓${NC} Login:       PS3-style GTK3 login manager (sgbu-dm / sgbu-greeter), session: sgbu-session"
 echo -e "${GREEN}✓${NC} Gamepad mapper: $GAMEPAD_PYTHON (evdev only, no AUR uinput package needed)"
-echo -e "${GREEN}✓${NC} XMB UI:      $XMB_UI (UI moved out of the SGBU core script)"
-echo -e "${GREEN}✓${NC} SGBU splash: $SPLASH_ENABLED"
+echo -e "${GREEN}✓${NC} XMB shell:   $XMB_SHELL"
 echo -e "${GREEN}✓${NC} Steam:       installed (GamepadUI enabled)"
 echo -e "${GREEN}✓${NC} Vulkan:      choice applied (option $VULKAN_CHOICE)"
 echo -e "${GREEN}✓${NC} Bluetooth:   enabled & started"
@@ -1673,13 +1106,13 @@ else
 fi
 echo ""
 echo -e "${YELLOW}IMPORTANT:${NC} You must REBOOT for group permissions to apply."
-echo "On next boot the menu will load automatically on TTY1."
+echo "On next boot the SGBU login screen starts automatically. Edit /etc/sgbu/login.conf to hide users, set the colour or enable autologin."
 
 if [ "$DISTRO" = "gentoo" ]; then
     echo ""
     echo -e "${YELLOW}Gentoo notes:${NC}"
     echo "  - Check USE flags for mesa/vulkan in /etc/portage/package.use/"
-    echo "  - If using OpenRC, verify autologin in /etc/inittab"
+    echo "  - OpenRC: sgbu-login was added to the default runlevel; make sure the xdm service is not also enabled"
     echo "  - Only dev-python/evdev is required for gamepad mapping now (evdev.UInput"
     echo "    handles event injection, no separate uinput package needed)."
 fi
