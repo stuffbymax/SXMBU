@@ -216,5 +216,9 @@ See `todo.md` for planned work.
 ---
 
 ## Screenshots
-<img width="1909" height="1022" alt="image" src="https://github.com/user-attachments/assets/52badd78-07ba-4eb6-8243-4abd5ffddfcc" />
+<img width="2560" height="1080" alt="monthly-colours" src="https://github.com/user-attachments/assets/59767a29-bd6f-4b45-a32b-517e580d893e" />
+<img width="1280" height="720" alt="preview-xmb-desktop-sessions" src="https://github.com/user-attachments/assets/0f0e0109-931a-4de0-89c5-08bbed9d8e8b" />
+<img width="1280" height="720" alt="preview-login-session-picker" src="https://github.com/user-attachments/assets/66967491-6f44-4c25-af9a-23e04c43c694" />
+<img width="1280" height="720" alt="preview-login" src="https://github.com/user-attachments/assets/cd3e31a5-4eaa-400d-83c0-e6be060e303a" />
+<img width="1280" height="720" alt="preview-xmb-march" src="https://github.com/user-attachments/assets/4f8f2b6f-5f01-4f06-91ea-421aa2b341b1" />
 
