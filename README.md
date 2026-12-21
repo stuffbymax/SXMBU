@@ -96,6 +96,8 @@ Try the graphical pieces without installing:
 ./preview.sh xmb       # the XMB shell in a window
 ```
 
+**Monthly colours** - with `COLOR=auto` (the default, in both the XMB and the login screen) the background changes with the calendar month, like the PS3: Jan silver, Feb rose, Mar teal, Apr pink, May lime, Jun blue, Jul cyan, Aug purple, Sep green, Oct orange, Nov brown, Dec red. March, August and September were sampled from real screenshots; the other nine follow the same two-tone recipe and are my approximation, so tune them in the `xmb_palettes()` table in `login/xmb-draw.h` if you remember them differently. Pick a fixed colour in Settings > Theme Settings > Background Settings (including `black`), or preview any month with `SGBU_XMB_MONTH=8 ./preview.sh xmb`.
+
 ## Login manager
 
 `sgbu-dm` (a small root daemon) starts the X server on VT1, runs `sgbu-greeter` as the unprivileged `sgbu-greeter` account, authenticates through **PAM** and starts the session. When the session ends X is restarted and the login screen returns.
@@ -103,7 +105,7 @@ Try the graphical pieces without installing:
 * **Greeter**: avatars come from `~/.face` / `~/.face.icon` / AccountsService (read by the daemon as root, only regular files owned by that user, PNG/JPEG, <2 MB, never through symlinks) and are sent to the greeter; the greeter never sees PAM or the filesystem of other users. Left/Right chooses a user, Cross/Enter logs in, Triangle/Space (or Start/F5) opens Options (session, restart, turn off, suspend), R1/F1 toggles the on-screen keyboard in the password prompt. The gamepad mapper runs as root during the login screen so controllers work there too.
 * **Sessions**: `SGBU XMB` (default) plus any `*.desktop` file in `/usr/share/xsessions`. `sgbu-session` starts the gamepad mapper, an XFCE session, then the XMB shell; leaving the shell ends the session.
 * **Auth**: only users listed by the daemon can log in (uid ≥ `min_uid`, a real shell, not in `hidden_users`); the session choice is validated against the daemon's own list; the password is sent over an inherited socket pair and wiped after use. PAM services are `/etc/pam.d/sgbu` and `/etc/pam.d/sgbu-autologin` (generated for Arch/Gentoo `system-local-login` or Debian/Ubuntu `common-*` layouts; an existing non-SGBU file is backed up as `*.sgbu-backup`).
-* **Configuration**: `/etc/sgbu/login.conf` (kept across re-installs): `vt`, `xserver`, `xserver_args`, `min_uid`, `hidden_users`, `autologin_user` (first session after boot only), and `[greeter]` `color` (`auto`, `blue`, `purple`, `green`, `red`, `cyan`), `waves`, `particles`, `fps`, `background`, `logo`.
+* **Configuration**: `/etc/sgbu/login.conf` (kept across re-installs): `vt`, `xserver`, `xserver_args`, `min_uid`, `hidden_users`, `autologin_user` (first session after boot only), and `[greeter]` `color` (`auto` = by month, or a fixed colour, see *Monthly colours*), `waves`, `particles`, `fps`, `background`, `logo`.
 * **Services**: `sgbu-login.service` (systemd, `Alias=display-manager.service`) or `/etc/init.d/sgbu-login` (OpenRC). The installer enables it but does not start it, so it takes over on the next boot.
 * **Limits**: X11/Xorg only (no Wayland sessions); no password change prompt at login (an expired password is reported and must be changed elsewhere); the greeter lists accounts, there is no "other user" field; seat/device access relies on logind or elogind via `pam_systemd`.
 

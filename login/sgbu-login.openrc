@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+description="SGBU XMB login manager"
+command="/usr/local/bin/sgbu-dm"
+command_background="yes"
+pidfile="/run/sgbu-dm.pid"
+
+depend() {
+    need localmount
+    after bootmisc consolekit elogind dbus
+    provide display-manager
+}

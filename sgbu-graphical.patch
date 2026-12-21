@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index e0a1120..78c6342 100644
+index e0a1120..ff90e55 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,8 +1,8 @@
@@ -56,7 +56,7 @@ index e0a1120..78c6342 100644
  
  * **Diagnostics**
    Built-in `diagnostic.sh` reports Vulkan/GPU, Steam, Bluetooth, Xorg, RetroArch, AntiMicroX profile, input devices, and init system status — useful for troubleshooting after install.
-@@ -74,43 +77,111 @@ reboot
+@@ -74,43 +77,113 @@ reboot
  
  Run it **from inside the cloned repo** — the installer looks for `conf/` and `ps4-fix.sh` next to itself, so those steps only work if the whole repo is present, not just the script on its own.
  
@@ -86,6 +86,8 @@ index e0a1120..78c6342 100644
  ```
  
 -`SGBU_XMB_COLOR` accepts `auto` (monthly colors), `blue`, `purple`, `green`, `red`, or `cyan`. `SGBU_XMB_ICONS` accepts `unicode` or `ascii`. In the terminal UI, select **Settings → Background Color** or **Icon Set** and press Enter to cycle options; changes persist in `~/.config/sgbu/xmb.conf`. Environment variables override the saved choices for that process. The graphical shell currently has its own fixed styling. Hardware sensors and detailed GPU information depend on what the OS and installed drivers expose; unavailable readings display as `N/A` or `Unknown`.
++**Monthly colours** - with `COLOR=auto` (the default, in both the XMB and the login screen) the background changes with the calendar month, like the PS3: Jan silver, Feb rose, Mar teal, Apr pink, May lime, Jun blue, Jul cyan, Aug purple, Sep green, Oct orange, Nov brown, Dec red. March, August and September were sampled from real screenshots; the other nine follow the same two-tone recipe and are my approximation, so tune them in the `xmb_palettes()` table in `login/xmb-draw.h` if you remember them differently. Pick a fixed colour in Settings > Theme Settings > Background Settings (including `black`), or preview any month with `SGBU_XMB_MONTH=8 ./preview.sh xmb`.
++
 +## Login manager
 +
 +`sgbu-dm` (a small root daemon) starts the X server on VT1, runs `sgbu-greeter` as the unprivileged `sgbu-greeter` account, authenticates through **PAM** and starts the session. When the session ends X is restarted and the login screen returns.
@@ -93,7 +95,7 @@ index e0a1120..78c6342 100644
 +* **Greeter**: avatars come from `~/.face` / `~/.face.icon` / AccountsService (read by the daemon as root, only regular files owned by that user, PNG/JPEG, <2 MB, never through symlinks) and are sent to the greeter; the greeter never sees PAM or the filesystem of other users. Left/Right chooses a user, Cross/Enter logs in, Triangle/Space (or Start/F5) opens Options (session, restart, turn off, suspend), R1/F1 toggles the on-screen keyboard in the password prompt. The gamepad mapper runs as root during the login screen so controllers work there too.
 +* **Sessions**: `SGBU XMB` (default) plus any `*.desktop` file in `/usr/share/xsessions`. `sgbu-session` starts the gamepad mapper, an XFCE session, then the XMB shell; leaving the shell ends the session.
 +* **Auth**: only users listed by the daemon can log in (uid ≥ `min_uid`, a real shell, not in `hidden_users`); the session choice is validated against the daemon's own list; the password is sent over an inherited socket pair and wiped after use. PAM services are `/etc/pam.d/sgbu` and `/etc/pam.d/sgbu-autologin` (generated for Arch/Gentoo `system-local-login` or Debian/Ubuntu `common-*` layouts; an existing non-SGBU file is backed up as `*.sgbu-backup`).
-+* **Configuration**: `/etc/sgbu/login.conf` (kept across re-installs): `vt`, `xserver`, `xserver_args`, `min_uid`, `hidden_users`, `autologin_user` (first session after boot only), and `[greeter]` `color` (`auto`, `blue`, `purple`, `green`, `red`, `cyan`), `waves`, `particles`, `fps`, `background`, `logo`.
++* **Configuration**: `/etc/sgbu/login.conf` (kept across re-installs): `vt`, `xserver`, `xserver_args`, `min_uid`, `hidden_users`, `autologin_user` (first session after boot only), and `[greeter]` `color` (`auto` = by month, or a fixed colour, see *Monthly colours*), `waves`, `particles`, `fps`, `background`, `logo`.
 +* **Services**: `sgbu-login.service` (systemd, `Alias=display-manager.service`) or `/etc/init.d/sgbu-login` (OpenRC). The installer enables it but does not start it, so it takes over on the next boot.
 +* **Limits**: X11/Xorg only (no Wayland sessions); no password change prompt at login (an expired password is reported and must be changed elsewhere); the greeter lists accounts, there is no "other user" field; seat/device access relies on logind or elogind via `pam_systemd`.
  
@@ -1338,7 +1340,7 @@ index 519a344..0000000
 -    esac
 -done
 diff --git a/makefile b/makefile
-index 0b31fb1..25e9316 100644
+index 0b31fb1..41e430c 100644
 --- a/makefile
 +++ b/makefile
 @@ -7,15 +7,23 @@ SRC = xmb-shell.c
@@ -1354,7 +1356,8 @@ index 0b31fb1..25e9316 100644
 -all: $(TARGET)
 +all: $(TARGET) login
  
- $(TARGET): $(SRC)
+-$(TARGET): $(SRC)
++$(TARGET): $(SRC) login/xmb-draw.h
  	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LDLIBS)
  
 +login: login/sgbu-dm login/sgbu-greeter
@@ -1388,13 +1391,13 @@ index a152f08..0000000
 -
 -exec bash "$SCRIPT_DIR/xmb-ui.sh" --preview
 diff --git a/xmb-shell b/xmb-shell
-index c6d3c13..4ca73cb 100755
+index c6d3c13..896dcf1 100755
 Binary files a/xmb-shell and b/xmb-shell differ
 diff --git a/xmb-shell.c b/xmb-shell.c
-index 47b9728..99d6a38 100644
+index 47b9728..c396272 100644
 --- a/xmb-shell.c
 +++ b/xmb-shell.c
-@@ -1,525 +1,2329 @@
+@@ -1,525 +1,2235 @@
 +/*
 + * SGBU XMB shell - a PlayStation 3 style XrossMediaBar for Linux/X11.
 + *
@@ -1419,6 +1422,7 @@ index 47b9728..99d6a38 100644
 +#include <unistd.h>
 +#include <sys/stat.h>
 +#include <signal.h>
++#include "login/xmb-draw.h"
  
 -typedef struct {
 -    GDesktopAppInfo *info;
@@ -1490,7 +1494,6 @@ index 47b9728..99d6a38 100644
 +typedef struct { char *name; char *icon; GPtrArray *apps; } Category;
 +
 +typedef struct { char *name; const char *theme_icon; Menu *root; } Cat;
-+typedef struct { double x, y, vx, vy, s, ph; } Particle;
 +typedef struct { char *text; gint64 at; } CacheEntry;
 +
 +struct Shell {
@@ -1565,7 +1568,7 @@ index 47b9728..99d6a38 100644
 +    m->title = g_strdup(title);
 +    m->items = g_ptr_array_new_with_free_func(item_free);
 +    return m;
-+}
+ }
 +static Menu *menu_ref(Menu *m) { m->ref++; return m; }
 +static void menu_unref(Menu *m)
 +{
@@ -1574,7 +1577,7 @@ index 47b9728..99d6a38 100644
 +        g_ptr_array_unref(m->items);
 +        g_free(m);
 +    }
- }
++}
 +static void menu_clear(Menu *m) { g_ptr_array_set_size(m->items, 0); m->sel = 0; }
  
 -static gint compare_apps(gconstpointer left, gconstpointer right)
@@ -1624,19 +1627,19 @@ index 47b9728..99d6a38 100644
 +/* ----------------------------------------------------------------- config */
 +
 +static const char *cfg_get(Shell *sh, const char *key, const char *def)
- {
--    Category *category = g_new0(Category, 1);
--    category->name = g_strdup(name);
--    category->icon = g_strdup(icon && *icon ? icon : "applications-other");
--    category->apps = g_ptr_array_new();
--    return category;
++{
 +    char *full = g_strconcat(CFG, key, NULL);
 +    const char *v = g_hash_table_lookup(sh->cfg, full);
 +    g_free(full);
 +    return v ? v : def;
 +}
 +static gboolean cfg_bool(Shell *sh, const char *key, gboolean def)
-+{
+ {
+-    Category *category = g_new0(Category, 1);
+-    category->name = g_strdup(name);
+-    category->icon = g_strdup(icon && *icon ? icon : "applications-other");
+-    category->apps = g_ptr_array_new();
+-    return category;
 +    const char *v = cfg_get(sh, key, NULL);
 +    if (!v) return def;
 +    return !g_ascii_strcasecmp(v, "on") || !g_ascii_strcasecmp(v, "yes") || !strcmp(v, "1") || !g_ascii_strcasecmp(v, "true");
@@ -2479,8 +2482,7 @@ index 47b9728..99d6a38 100644
 +                in_out = i;
 +            }
 +        }
-     }
--    g_list_free(buttons);
++    }
 +    for (int i = in_out + 1; lines[i] && lines[i][0] == ' '; i++)
 +        if (strchr(lines[i], '*')) { curmode = first_word(lines[i]); break; }
 +    for (int i = in_out + 1; output && lines[i] && lines[i][0] == ' '; i++) {
@@ -2506,7 +2508,8 @@ index 47b9728..99d6a38 100644
 +            g_strfreev(tok);
 +        }
 +        g_free(mode);
-+    }
+     }
+-    g_list_free(buttons);
 +    if (!m->items->len) m_note(m, "No connected display found", "dialog-warning", "");
 +    g_free(output); g_free(curmode);
 +    g_strfreev(lines);
@@ -2542,16 +2545,25 @@ index 47b9728..99d6a38 100644
 +        char *d = g_strdup_printf("Copy images into %s to use them", dir);
 +        m_note(m, "No custom backgrounds yet", "dialog-information", d);
 +        g_free(d);
-+    }
+     }
+-    g_list_free(buttons);
 +    g_ptr_array_unref(files);
 +    g_free(dir);
 +    return m;
-+}
-+
+ }
+ 
+-static gboolean update_clock(gpointer data)
 +#define VOL(sign) \
 +    "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%" sign " -l 1.0\npactl set-sink-volume @DEFAULT_SINK@ " sign "5%\namixer -q sset Master 5%" sign
 +static Menu *build_sound(Shell *sh, Item *it)
-+{
+ {
+-    GtkWidget *label = data;
+-    GDateTime *now = g_date_time_new_now_local();
+-    char *time_text = g_date_time_format(now, "%a, %b %d   %H:%M");
+-    gtk_label_set_text(GTK_LABEL(label), time_text);
+-    g_free(time_text);
+-    g_date_time_unref(now);
+-    return G_SOURCE_CONTINUE;
 +    (void)sh;
 +    Menu *m = menu_new(it->label);
 +    m_info(m, "Current Volume", "audio-volume-high", "",
@@ -2564,12 +2576,23 @@ index 47b9728..99d6a38 100644
 +        "wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p' || pactl list short sinks 2>/dev/null || aplay -l 2>/dev/null");
 +    m_toggle(m, "UI Sounds", "audio-x-generic", "Play a sound when navigating (needs libcanberra)", "UISOUNDS", "off");
 +    return m;
-+}
-+
+ }
+ 
+-static gboolean handle_key(GtkWidget *widget, GdkEventKey *event, gpointer data)
 +/* ------------------------------------------------------------ Steam / games */
 +
 +static char *vdf_val(const char *line, const char *key)
-+{
+ {
+-    (void)widget;
+-    Shell *shell = data;
+-    if (event->keyval == GDK_KEY_Left || event->keyval == GDK_KEY_Right) {
+-        guint count = shell->categories->len;
+-        if (count) {
+-            guint next = event->keyval == GDK_KEY_Left
+-                ? (shell->active_category + count - 1) % count
+-                : (shell->active_category + 1) % count;
+-            show_category(shell, next);
+-            set_active_category_style(shell);
 +    char *s = g_strstrip(g_strdup(line)), *k = g_strdup_printf("\"%s\"", key), *res = NULL;
 +    if (g_str_has_prefix(s, k)) {
 +        const char *rest = s + strlen(k);
@@ -2607,9 +2630,17 @@ index 47b9728..99d6a38 100644
 +            g_free(id); g_free(name);
 +            g_strfreev(lines);
 +            g_free(text);
-+        }
+         }
+-        return TRUE;
 +        g_free(p);
-+    }
+     }
+-    if (event->keyval == GDK_KEY_Up || event->keyval == GDK_KEY_Down) {
+-        if (shell->visible_buttons->len) {
+-            guint count = shell->visible_buttons->len;
+-            guint next = event->keyval == GDK_KEY_Up
+-                ? (shell->selected_app + count - 1) % count
+-                : (shell->selected_app + 1) % count;
+-            update_selection(shell, next);
 +    g_dir_close(d);
 +}
 +
@@ -2636,9 +2667,14 @@ index 47b9728..99d6a38 100644
 +            }
 +            g_strfreev(lines);
 +            g_free(text);
-+        }
+         }
+-        return TRUE;
 +        g_free(lf); g_free(sa);
-+    }
+     }
+-    if (event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter || event->keyval == GDK_KEY_space) {
+-        if (shell->visible_buttons->len)
+-            gtk_button_clicked(GTK_BUTTON(g_ptr_array_index(shell->visible_buttons, shell->selected_app)));
+-        return TRUE;
 +    g_hash_table_unref(dirs); g_hash_table_unref(ids);
 +    g_ptr_array_sort(out, cmp_str);
 +}
@@ -2652,7 +2688,10 @@ index 47b9728..99d6a38 100644
 +        it->avail = TRUE;
 +        g_free(cmd);
 +        g_strfreev(p);
-+    }
+     }
+-    if (event->keyval == GDK_KEY_Escape || event->keyval == GDK_KEY_q) {
+-        gtk_widget_destroy(shell->window);
+-        return TRUE;
 +}
 +
 +static void func_steam(Shell *sh, Item *it);
@@ -2689,8 +2728,7 @@ index 47b9728..99d6a38 100644
 +        g_free(path);
 +        if (!m->items->len) m_note(m, "Nothing launched yet", "dialog-information", "Games you start from SGBU appear here");
 +        return m;
-     }
--    g_list_free(buttons);
++    }
 +    gboolean want_games = strcmp(kind, "emulators") != 0, want_emu = strcmp(kind, "installed") != 0;
 +    if (want_games) {
 +        GPtrArray *g = g_ptr_array_new_with_free_func(g_free);
@@ -2745,12 +2783,10 @@ index 47b9728..99d6a38 100644
 +    }
 +    g_free(exe);
 +    return res;
- }
- 
--static gboolean update_clock(gpointer data)
++}
++
 +static void fill_friends(Shell *sh, Menu *m, const char *out, const char *svc, const char *open_cmd)
- {
--    GtkWidget *label = data;
++{
 +    menu_clear(m);
 +    gboolean status = cfg_bool(sh, "INTEG_STATUS", TRUE), activity = cfg_bool(sh, "INTEG_ACTIVITY", TRUE);
 +    Menu *grp[4] = { menu_new("Online"), menu_new("Offline"), menu_new("Currently Playing"), menu_new("Friends") };
@@ -2772,7 +2808,7 @@ index 47b9728..99d6a38 100644
 +            }
 +        }
 +        g_strfreev(f);
-+    }
+     }
 +    g_strfreev(lines);
 +    char *ol = g_strdup_printf("Open %s", svc);
 +    m_cmd(m, ol, "im-user", "Opens the application to chat or manage friends", open_cmd, 0);
@@ -2847,7 +2883,7 @@ index 47b9728..99d6a38 100644
 +{
 +    (void)sh;
 +    Menu *m = menu_new(it->label);
-+    m_choice(m, "Background Colour", "preferences-desktop-theme", "Automatic follows the month like the PS3", "COLOR", "auto|blue|purple|green|red|cyan", "auto");
++    m_choice(m, "Background Colour", "preferences-desktop-theme", "auto changes colour every month like the PS3", "COLOR", "auto|black|silver|rose|teal|pink|lime|blue|cyan|purple|green|orange|brown|red", "auto");
 +    m_toggle(m, "Wave Effects", "applications-graphics", "Animated flowing ribbons", "WAVES", "on");
 +    m_toggle(m, "Particle Effects", "applications-graphics", "Drifting dust particles", "PARTICLES", "on");
 +    m_sub(m, "Background Image", "image-x-generic", "Custom wallpaper from ~/.config/sgbu/backgrounds", build_bgimages, NULL);
@@ -3194,79 +3230,11 @@ index 47b9728..99d6a38 100644
 +
 +/* ================================================================ drawing */
 +
-+static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-+
 +static void approach(Shell *sh, double *v, double target, double rate, double dt)
 +{
 +    if (!sh->anim) { *v = target; return; }
 +    *v += (target - *v) * (1 - exp(-rate * dt));
 +    if (fabs(*v - target) < 0.002) *v = target;
-+}
-+
-+typedef struct { double r, g, b; } RGB;
-+static RGB base_color(Shell *sh)
-+{
-+    static const int month[12][3] = { {14,35,92},{30,34,105},{18,64,105},{15,78,100},{13,88,83},{18,78,64},
-+        {20,67,68},{30,59,83},{55,52,92},{72,45,91},{54,39,91},{34,39,108} };
-+    int c[3] = { 14, 35, 92 };
-+    const char *n = sh->bgcolor;
-+    if (!strcmp(n, "purple")) { c[0] = 52; c[1] = 30; c[2] = 91; }
-+    else if (!strcmp(n, "green")) { c[0] = 14; c[1] = 67; c[2] = 61; }
-+    else if (!strcmp(n, "red")) { c[0] = 91; c[1] = 31; c[2] = 43; }
-+    else if (!strcmp(n, "cyan")) { c[0] = 10; c[1] = 65; c[2] = 83; }
-+    else if (!strcmp(n, "auto")) {
-+        GDateTime *d = g_date_time_new_now_local();
-+        int mo = g_date_time_get_month(d) - 1;
-+        g_date_time_unref(d);
-+        for (int i = 0; i < 3; i++) c[i] = month[mo][i];
-+    }
-+    RGB r = { c[0] / 255.0, c[1] / 255.0, c[2] / 255.0 };
-+    return r;
-+}
-+
-+static void text(cairo_t *cr, const char *s, double x, double y, double size, double alpha, int align, double maxw)
-+{
-+    if (!s || !*s || alpha < 0.01) return;
-+    PangoLayout *l = pango_cairo_create_layout(cr);
-+    PangoFontDescription *fd = pango_font_description_new();
-+    pango_font_description_set_family(fd, "Sans");
-+    pango_font_description_set_weight(fd, PANGO_WEIGHT_LIGHT);
-+    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
-+    pango_layout_set_font_description(l, fd);
-+    pango_layout_set_text(l, s, -1);
-+    if (maxw > 0) { pango_layout_set_width(l, maxw * PANGO_SCALE); pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_END); }
-+    int w, h;
-+    pango_layout_get_pixel_size(l, &w, &h);
-+    double px = align == 1 ? x - w / 2.0 : align == 2 ? x - w : x, py = y - h / 2.0;
-+    cairo_set_source_rgba(cr, 0, 0, 0, alpha * 0.35);
-+    cairo_move_to(cr, px + size * 0.04, py + size * 0.06);
-+    pango_cairo_show_layout(cr, l);
-+    cairo_set_source_rgba(cr, 1, 1, 1, alpha);
-+    cairo_move_to(cr, px, py);
-+    pango_cairo_show_layout(cr, l);
-+    cairo_new_path(cr);
-+    pango_font_description_free(fd);
-+    g_object_unref(l);
-+}
-+
-+static void person(cairo_t *cr, double x, double y, double s)
-+{
-+    cairo_arc(cr, x, y - 0.17 * s, 0.17 * s, 0, 2 * M_PI);
-+    cairo_fill(cr);
-+    cairo_move_to(cr, x - 0.34 * s, y + 0.42 * s);
-+    cairo_arc(cr, x, y + 0.42 * s, 0.34 * s, M_PI, 2 * M_PI);
-+    cairo_close_path(cr);
-+    cairo_fill(cr);
-+}
-+
-+static void rrect(cairo_t *cr, double x, double y, double w, double h, double r)
-+{
-+    cairo_new_sub_path(cr);
-+    cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
-+    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
-+    cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
-+    cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI / 2);
-+    cairo_close_path(cr);
 +}
 +
 +static void draw_glyph(cairo_t *cr, int idx, double cx, double cy, double S, double a)
@@ -3353,6 +3321,56 @@ index 47b9728..99d6a38 100644
 +        cairo_set_source_rgba(cr, 1, 1, 1, a);
 +        person(cr, -0.14, 0.0, 0.95);
 +        break;
++    case 9:   /* folder */
++        rrect(cr, -0.42, -0.18, 0.84, 0.52, 0.06); cairo_fill(cr);
++        cairo_rectangle(cr, -0.42, -0.31, 0.36, 0.16); cairo_fill(cr);
++        break;
++    case 10:  /* speaker */
++        cairo_move_to(cr, -0.42, -0.12); cairo_line_to(cr, -0.2, -0.12); cairo_line_to(cr, 0.05, -0.33);
++        cairo_line_to(cr, 0.05, 0.33); cairo_line_to(cr, -0.2, 0.12); cairo_line_to(cr, -0.42, 0.12);
++        cairo_close_path(cr); cairo_fill(cr);
++        cairo_new_path(cr); cairo_arc(cr, 0.07, 0, 0.2, -0.9, 0.9); cairo_stroke(cr);
++        cairo_new_path(cr); cairo_arc(cr, 0.07, 0, 0.37, -0.9, 0.9); cairo_stroke(cr);
++        break;
++    case 11:  /* monitor */
++        rrect(cr, -0.44, -0.3, 0.88, 0.52, 0.05); cairo_stroke(cr);
++        cairo_move_to(cr, 0, 0.22); cairo_line_to(cr, 0, 0.36); cairo_stroke(cr);
++        cairo_move_to(cr, -0.2, 0.38); cairo_line_to(cr, 0.2, 0.38); cairo_stroke(cr);
++        break;
++    case 12:  /* clock */
++        cairo_arc(cr, 0, 0, 0.38, 0, 2 * M_PI); cairo_stroke(cr);
++        cairo_move_to(cr, 0, -0.24); cairo_line_to(cr, 0, 0); cairo_line_to(cr, 0.18, 0.09); cairo_stroke(cr);
++        break;
++    case 13:  /* lock */
++        rrect(cr, -0.28, -0.04, 0.56, 0.42, 0.06); cairo_fill(cr);
++        cairo_new_path(cr); cairo_arc(cr, 0, -0.06, 0.17, M_PI, 2 * M_PI); cairo_stroke(cr);
++        break;
++    case 14:  /* power */
++        cairo_arc(cr, 0, 0.03, 0.31, -M_PI / 2 + 0.6, 3 * M_PI / 2 - 0.6); cairo_stroke(cr);
++        cairo_move_to(cr, 0, -0.4); cairo_line_to(cr, 0, -0.02); cairo_stroke(cr);
++        break;
++    case 15:  /* info */
++        cairo_arc(cr, 0, 0, 0.38, 0, 2 * M_PI); cairo_stroke(cr);
++        cairo_arc(cr, 0, -0.18, 0.05, 0, 2 * M_PI); cairo_fill(cr);
++        cairo_move_to(cr, 0, -0.05); cairo_line_to(cr, 0, 0.22); cairo_stroke(cr);
++        break;
++    case 16:  /* printer */
++        rrect(cr, -0.42, -0.04, 0.84, 0.38, 0.05); cairo_stroke(cr);
++        cairo_rectangle(cr, -0.24, -0.38, 0.48, 0.32); cairo_stroke(cr);
++        cairo_rectangle(cr, -0.24, 0.13, 0.48, 0.25); cairo_stroke(cr);
++        break;
++    case 17:  /* play */
++        cairo_move_to(cr, -0.2, -0.34); cairo_line_to(cr, 0.32, 0); cairo_line_to(cr, -0.2, 0.34);
++        cairo_close_path(cr); cairo_fill(cr);
++        break;
++    case 18:  /* wifi / network */
++        for (int k = 0; k < 3; k++) { cairo_new_path(cr); cairo_arc(cr, 0, 0.3, 0.2 + 0.17 * k, -2.3, -0.84); cairo_stroke(cr); }
++        cairo_arc(cr, 0, 0.3, 0.05, 0, 2 * M_PI); cairo_fill(cr);
++        break;
++    case 19:  /* refresh / history */
++        cairo_arc(cr, 0, 0, 0.34, 0.5, 2 * M_PI - 0.4); cairo_stroke(cr);
++        cairo_move_to(cr, 0.34, -0.2); cairo_line_to(cr, 0.34, 0.06); cairo_line_to(cr, 0.1, -0.02); cairo_close_path(cr); cairo_fill(cr);
++        break;
 +    default:
 +        cairo_arc(cr, 0, 0, 0.32, 0, 2 * M_PI); cairo_stroke(cr);
 +        cairo_arc(cr, 0, 0, 0.1, 0, 2 * M_PI); cairo_fill(cr);
@@ -3376,6 +3394,27 @@ index 47b9728..99d6a38 100644
 +        p = gtk_icon_theme_load_icon(gtk_icon_theme_get_default(), name, size, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
 +    g_hash_table_insert(sh->icons, key, p);
 +    return p;
++}
++
++/* Map freedesktop icon names to the drawn XMB glyphs (8 = no match). */
++static int glyph_for_icon(const char *n)
++{
++    static const struct { const char *k; int g; } map[] = {
++        { "folder-pictures", 2 }, { "folder-music", 3 }, { "folder-videos", 4 }, { "folder-games", 5 },
++        { "document-open-recent", 19 }, { "view-refresh", 19 }, { "image-", 2 }, { "audio-volume", 10 }, { "audio-card", 10 },
++        { "audio-x", 3 }, { "multimedia-audio", 3 }, { "video-display", 11 }, { "video-x", 4 }, { "multimedia-video", 4 },
++        { "preferences-system-time", 12 }, { "system-time", 12 }, { "clock", 12 }, { "lock", 13 }, { "password", 13 },
++        { "system-shutdown", 14 }, { "system-reboot", 14 }, { "system-suspend", 14 }, { "battery", 14 }, { "system-log-out", 14 },
++        { "system-switch-user", 0 }, { "avatar", 0 }, { "system-users", 0 }, { "user-", 0 },
++        { "dialog-information", 15 }, { "utilities-system-monitor", 15 }, { "computer", 15 },
++        { "preferences-system-network", 18 }, { "network-", 18 }, { "web-browser", 6 }, { "network-workgroup", 6 },
++        { "printer", 16 }, { "media-playback", 17 }, { "view-presentation", 17 },
++        { "input-gaming", 5 }, { "applications-games", 5 }, { "steam", 5 }, { "retroarch", 5 }, { "discord", 7 },
++        { "preferences-desktop-wallpaper", 2 }, { "preferences-desktop-theme", 1 }, { "preferences-system", 1 },
++        { "emblem-system", 1 }, { "applications-system", 1 }, { "folder", 9 }, { "drive-", 9 }, { NULL, 0 } };
++    if (!n) return 8;
++    for (int i = 0; map[i].k; i++) if (strstr(n, map[i].k)) return map[i].g;
++    return 8;
 +}
 +
 +static void draw_icon(Shell *sh, cairo_t *cr, const char *name, int glyph, double cx, double cy, double S, double a)
@@ -3428,136 +3467,48 @@ index 47b9728..99d6a38 100644
 +{
 +    double s = fmin(w / 1920.0, h / 1080.0);
 +    if (s < 0.4) s = 0.4;
-+    RGB c = base_color(sh);
-+    double t = sh->t;
++    Palette pal = xmb_palette(sh->bgcolor);
++    RGB c = rgb_mix(pal.top, pal.bottom, 0.5);
++    xmb_draw_background(cr, w, h, sh->t, pal, sh->bg_pix, sh->waves, sh->particles, sh->part, NPART);
 +
-+    /* ---- background */
-+    cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, 0, h);
-+    cairo_pattern_add_color_stop_rgb(g, 0, c.r * 0.9, c.g * 0.9, c.b * 1.0);
-+    cairo_pattern_add_color_stop_rgb(g, 1, c.r + (1 - c.r) * 0.38, c.g + (1 - c.g) * 0.42, c.b + (1 - c.b) * 0.42);
-+    cairo_set_source(cr, g);
-+    cairo_paint(cr);
-+    cairo_pattern_destroy(g);
-+    if (sh->bg_pix) {
-+        double sc = fmax((double)w / gdk_pixbuf_get_width(sh->bg_pix), (double)h / gdk_pixbuf_get_height(sh->bg_pix));
-+        cairo_save(cr);
-+        cairo_translate(cr, (w - gdk_pixbuf_get_width(sh->bg_pix) * sc) / 2, (h - gdk_pixbuf_get_height(sh->bg_pix) * sc) / 2);
-+        cairo_scale(cr, sc, sc);
-+        gdk_cairo_set_source_pixbuf(cr, sh->bg_pix, 0, 0);
-+        cairo_paint(cr);
-+        cairo_restore(cr);
-+        cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
-+        cairo_paint(cr);
-+    }
-+    cairo_pattern_t *glow = cairo_pattern_create_radial(w * 0.5, h * 1.05, 0, w * 0.5, h * 1.05, h * 0.9);
-+    cairo_pattern_add_color_stop_rgba(glow, 0, 1, 1, 1, 0.22);
-+    cairo_pattern_add_color_stop_rgba(glow, 1, 1, 1, 1, 0);
-+    cairo_set_source(cr, glow);
-+    cairo_paint(cr);
-+    cairo_pattern_destroy(glow);
-+
-+    if (sh->waves) {
-+        for (int k = 0; k < 4; k++) {
-+            double step = 24 * s + 6, amp = h * (0.05 + 0.012 * k), base = h * (0.52 + 0.09 * k);
-+            double sp = 0.16 + 0.05 * k, f = 1.6 + 0.45 * k, th = h * (0.05 + 0.03 * k);
-+            cairo_move_to(cr, 0, h);
-+            GArray *top = g_array_new(FALSE, FALSE, sizeof(double));
-+            for (double x = 0; x <= w + step; x += step) {
-+                double u = x / w;
-+                double y = base + amp * sin(u * f * M_PI + t * sp + k * 1.9) + amp * 0.45 * sin(u * 4.3 * M_PI - t * sp * 0.7 + k);
-+                g_array_append_val(top, y);
-+                cairo_line_to(cr, x, y);
-+            }
-+            int n = top->len;
-+            for (int i = n - 1; i >= 0; i--) {
-+                double x = i * step, u = x / w;
-+                double y = g_array_index(top, double, i) + th * (0.6 + 0.4 * sin(u * 3 * M_PI + t * 0.2 + k));
-+                cairo_line_to(cr, x, y);
-+            }
-+            cairo_close_path(cr);
-+            g_array_free(top, TRUE);
-+            cairo_pattern_t *rg = cairo_pattern_create_linear(0, 0, w, 0);
-+            cairo_pattern_add_color_stop_rgba(rg, 0, 1, 1, 1, 0.0);
-+            cairo_pattern_add_color_stop_rgba(rg, 0.35 + 0.1 * sin(t * 0.1 + k), 1, 1, 1, 0.10 + 0.02 * k);
-+            cairo_pattern_add_color_stop_rgba(rg, 0.75, 1, 1, 1, 0.04);
-+            cairo_pattern_add_color_stop_rgba(rg, 1, 1, 1, 1, 0.0);
-+            cairo_set_source(cr, rg);
-+            cairo_fill(cr);
-+            cairo_pattern_destroy(rg);
-+        }
-+    }
-+    if (sh->particles) {
-+        for (int i = 0; i < NPART; i++) {
-+            Particle *p = &sh->part[i];
-+            double a = 0.25 + 0.35 * (0.5 + 0.5 * sin(t * 0.8 + p->ph));
-+            cairo_set_source_rgba(cr, 1, 1, 1, a);
-+            cairo_arc(cr, p->x * w, p->y * h, p->s * s, 0, 2 * M_PI);
-+            cairo_fill(cr);
-+        }
-+    }
-+
-+    /* ---- header */
 +    update_sysline(sh);
-     GDateTime *now = g_date_time_new_now_local();
--    char *time_text = g_date_time_format(now, "%a, %b %d   %H:%M");
--    gtk_label_set_text(GTK_LABEL(label), time_text);
--    g_free(time_text);
-+    char *tm = g_date_time_format(now, sh->clock24 ? "%H:%M" : "%l:%M %p"), *dt = g_date_time_format(now, "%a %e %b");
-     g_date_time_unref(now);
--    return G_SOURCE_CONTINUE;
-+    text(cr, g_strstrip(tm), w - 70 * s, 70 * s, 46 * s, 1, 2, 0);
-+    text(cr, dt, w - 70 * s, 118 * s, 22 * s, 0.85, 2, 0);
-+    text(cr, sh->sysline, w - 70 * s, 150 * s, 16 * s, 0.6, 2, 0);
-+    g_free(tm); g_free(dt);
++    xmb_draw_clock_panel(cr, w, h, sh->sysline, sh->clock24);
 +
-+    /* ---- categories */
-+    double x0 = w * 0.24, bar_y = h * 0.27, spacing = 168 * s;
-+    double bar_a = 1 - 0.35 * sh->dim - (sh->stack->len ? 0.25 : 0);
++    /* ---- category bar: flat pale icons, selected one larger with its name below */
++    double x0 = w * 0.295, bar_y = h * 0.269, spacing = 205 * s;
++    double bar_a = 1 - 0.30 * sh->dim - (sh->stack->len ? 0.25 : 0);
 +    for (int i = 0; i < NCAT; i++) {
-+        double d = i - sh->cat_pos, ad = fabs(d);
-+        double x = x0 + d * spacing + CLAMP(d, -1, 1) * 46 * s;
-+        double sel = clamp01(1 - ad);
-+        double a = (0.55 + 0.45 * sel) * bar_a * clamp01((x + 20 * s) / (x0 * 0.6));
-+        double S = (62 + 26 * sel) * s;
-+        if (sel > 0.05) {
-+            cairo_pattern_t *rg = cairo_pattern_create_radial(x, bar_y, 0, x, bar_y, S * 1.2);
-+            cairo_pattern_add_color_stop_rgba(rg, 0, 1, 1, 1, 0.28 * sel * bar_a);
-+            cairo_pattern_add_color_stop_rgba(rg, 1, 1, 1, 1, 0);
-+            cairo_set_source(cr, rg);
-+            cairo_arc(cr, x, bar_y, S * 1.2, 0, 2 * M_PI);
-+            cairo_fill(cr);
-+            cairo_pattern_destroy(rg);
-+        }
++        double d = i - sh->cat_pos, sel = clamp01(1 - fabs(d));
++        double x = x0 + d * spacing;
++        double a = (0.50 + 0.50 * sel) * bar_a * clamp01((x - 0.01 * w) / (0.07 * w));
++        double S = (86 + 42 * sel) * s;
 +        draw_icon(sh, cr, sh->theme_icons ? sh->cats[i].theme_icon : NULL, i, x, bar_y, S, a);
-+        text(cr, sh->cats[i].name, x, bar_y + S * 0.78, 22 * s, sel * bar_a, 1, 0);
++        text(cr, sh->cats[i].name, x, bar_y + 68 * s, 24 * s, sel * bar_a, 1, 0);
 +    }
 +
-+    /* ---- vertical list */
++    /* ---- vertical list. Anchors measured from the PS3 XMB (1080p): selected item at 46.8% of the
++     * height, first item below +175, first item above -386 (above the category bar), 80 apart. */
 +    Menu *m = cur_menu(sh);
-+    double row = 92 * s, cy0 = bar_y + 200 * s;
++    double sel_y = h * 0.468;
 +    for (guint i = 0; i < m->items->len; i++) {
 +        Item *it = g_ptr_array_index(m->items, i);
 +        double d = (double)i - sh->item_pos;
-+        double y = cy0 + d * row + (d > 0 ? 24 * s * fmin(d, 1) : 0);
-+        double a = clamp01((y - (bar_y + 100 * s)) / (70 * s)) * clamp01((h * 0.96 - y) / (90 * s));
-+        if (a < 0.02) continue;
++        double off = d >= 0 ? (d <= 1 ? 175 * d : 175 + 80 * (d - 1))
++                            : (d >= -1 ? 386 * d : -386 + 80 * (d + 1));
++        double y = sel_y + off * s;
++        if (y < -90 * s || y > h + 90 * s) continue;
 +        double sel = clamp01(1 - fabs(d));
-+        a *= (0.6 + 0.4 * sel) * sh->list_a * (1 - 0.5 * sh->dim);
++        double a = clamp01((fabs(y - bar_y) - 78 * s) / (56 * s));      /* slip behind the category bar */
++        a *= (0.58 + 0.42 * sel) * sh->list_a * (1 - 0.5 * sh->dim);
++        if (a < 0.02) continue;
 +        if (!it->avail && it->act != A_NONE) a *= 0.5;
-+        double x = x0 + sh->list_dx, S = (46 + 22 * sel) * s, fs = (25 + 7 * sel) * s;
-+        if (sel > 0.05) {
-+            cairo_pattern_t *rg = cairo_pattern_create_radial(x, y, 0, x, y, S);
-+            cairo_pattern_add_color_stop_rgba(rg, 0, 1, 1, 1, 0.22 * sel * sh->list_a);
-+            cairo_pattern_add_color_stop_rgba(rg, 1, 1, 1, 1, 0);
-+            cairo_set_source(cr, rg);
-+            cairo_arc(cr, x, y, S, 0, 2 * M_PI);
-+            cairo_fill(cr);
-+            cairo_pattern_destroy(rg);
-+        }
-+        draw_icon(sh, cr, it->icon, 8, x, y, S, a);
-+        text(cr, it->label, x + 58 * s, y - (sel > 0.5 && *it->desc ? 8 * s : 0), fs, a, 0, w * 0.52);
++        double x = x0 + sh->list_dx, S = (50 + 78 * sel) * s, fs = (26 + 9 * sel) * s;
++        int gl = glyph_for_icon(it->icon);
++        gboolean use_theme = sh->theme_icons || it->act == A_APP || it->icon[0] == '/' || gl == 8;
++        draw_icon(sh, cr, use_theme ? it->icon : NULL, gl, x, y, S, a);
++        text(cr, it->label, x + 116 * s, y - (sel > 0.5 && *it->desc ? 2 : 0) * s, fs, a, 0, w * 0.52);
 +        if (sel > 0.5 && *it->desc)
-+            text(cr, it->desc, x + 58 * s, y + 20 * s, 17 * s, a * 0.75, 0, w * 0.5);
++            text(cr, it->desc, x + 116 * s, y + 31 * s, 21 * s, a * 0.85, 0, w * 0.5);
 +        char *tmp;
 +        const char *val = item_value(sh, it, &tmp);
 +        if (*val) text(cr, val, x0 + w * 0.46, y, 24 * s, a, 2, 0);
@@ -3611,303 +3562,12 @@ index 47b9728..99d6a38 100644
 +        double a = clamp01((sh->toast_until - now_ms()) / 400.0);
 +        text(cr, sh->toast, w / 2.0, h - 100 * s, 24 * s, a, 1, w * 0.8);
 +    }
- }
- 
--static gboolean handle_key(GtkWidget *widget, GdkEventKey *event, gpointer data)
++}
++
 +static gboolean on_draw(GtkWidget *wd, cairo_t *cr, gpointer data)
- {
--    (void)widget;
--    Shell *shell = data;
--    if (event->keyval == GDK_KEY_Left || event->keyval == GDK_KEY_Right) {
--        guint count = shell->categories->len;
--        if (count) {
--            guint next = event->keyval == GDK_KEY_Left
--                ? (shell->active_category + count - 1) % count
--                : (shell->active_category + 1) % count;
--            show_category(shell, next);
--            set_active_category_style(shell);
++{
 +    render(data, cr, gtk_widget_get_allocated_width(wd), gtk_widget_get_allocated_height(wd));
-+    return FALSE;
-+}
-+
-+static gboolean on_tick(GtkWidget *wd, GdkFrameClock *fc, gpointer data)
-+{
-+    (void)fc;
-+    Shell *sh = data;
-+    gint64 n = now_ms();
-+    double dt = sh->last_tick ? (n - sh->last_tick) / 1000.0 : 0.016;
-+    sh->last_tick = n;
-+    if (dt > 0.1) dt = 0.1;
-+    sh->t += dt;
-+    Menu *m = cur_menu(sh);
-+    double v0[6] = { sh->cat_pos, sh->item_pos, sh->list_a, sh->list_dx, sh->dim, sh->info_a };
-+    approach(sh, &sh->cat_pos, sh->cat, 12, dt);
-+    approach(sh, &sh->item_pos, m->sel, 14, dt);
-+    approach(sh, &sh->list_a, 1, 9, dt);
-+    approach(sh, &sh->list_dx, 0, 11, dt);
-+    approach(sh, &sh->dim, sh->overlay ? 1 : 0, 12, dt);
-+    approach(sh, &sh->info_a, sh->show_info ? 1 : 0, 12, dt);
-+    double v1[6] = { sh->cat_pos, sh->item_pos, sh->list_a, sh->list_dx, sh->dim, sh->info_a };
-+    sh->animating = memcmp(v0, v1, sizeof v0) != 0;
-+    if (sh->particles) {
-+        for (int i = 0; i < NPART; i++) {
-+            Particle *p = &sh->part[i];
-+            p->x += p->vx * dt; p->y += p->vy * dt;
-+            if (p->y < -0.02) { p->y = 1.02; p->x = g_random_double(); }
-+            if (p->x < -0.02) p->x = 1.02;
-+            if (p->x > 1.02) p->x = -0.02;
-         }
--        return TRUE;
-     }
--    if (event->keyval == GDK_KEY_Up || event->keyval == GDK_KEY_Down) {
--        if (shell->visible_buttons->len) {
--            guint count = shell->visible_buttons->len;
--            guint next = event->keyval == GDK_KEY_Up
--                ? (shell->selected_app + count - 1) % count
--                : (shell->selected_app + 1) % count;
--            update_selection(shell, next);
-+    gboolean need = sh->animating || sh->waves || sh->particles || (sh->toast && n < sh->toast_until + 500);
-+    gint64 min_gap = sh->animating ? 14 : 1000 / sh->fps - 3;
-+    if (need && n - sh->last_draw >= min_gap) {
-+        sh->last_draw = n;
-+        gtk_widget_queue_draw(wd);
-+    }
-+    return G_SOURCE_CONTINUE;
-+}
-+
-+/* ================================================================== input */
-+
-+static void ui_sound(Shell *sh, const char *ev)
-+{
-+    if (!sh->sounds || now_ms() - sh->last_snd < 90 || !g_find_program_in_path("canberra-gtk-play")) return;
-+    sh->last_snd = now_ms();
-+    char *cmd = g_strdup_printf("canberra-gtk-play -i %s", ev);
-+    spawn_shell_cmd(sh, cmd, FALSE, FALSE);
-+    g_free(cmd);
-+}
-+
-+static void list_changed(Shell *sh, double dx)
-+{
-+    sh->list_a = 0;
-+    sh->list_dx = dx;
-+    Menu *m = cur_menu(sh);
-+    sh->item_pos = m->sel;
-+}
-+
-+static void move_cat(Shell *sh, int dir)
-+{
-+    int n = sh->cat + dir;
-+    if (n < 0 || n >= NCAT) return;
-+    sh->cat = n;
-+    sh->show_info = FALSE;
-+    list_changed(sh, dir * 70 * (gtk_widget_get_allocated_height(sh->area) / 1080.0));
-+    ui_sound(sh, "button-pressed");
-+}
-+static void move_item(Shell *sh, int dir)
-+{
-+    Menu *m = cur_menu(sh);
-+    int n = CLAMP(m->sel + dir, 0, (int)m->items->len - 1);
-+    if (n != m->sel) { m->sel = n; ui_sound(sh, "button-pressed"); }
-+}
-+static void pop_menu(Shell *sh)
-+{
-+    if (!sh->stack->len) return;
-+    menu_unref(g_ptr_array_steal_index(sh->stack, sh->stack->len - 1));
-+    list_changed(sh, -60 * (gtk_widget_get_allocated_height(sh->area) / 1080.0));
-+    ui_sound(sh, "menu-popup");
-+}
-+static void push_menu(Shell *sh, Item *it)
-+{
-+    Menu *m = it->child ? menu_ref(it->child) : (it->build ? it->build(sh, it) : NULL);
-+    if (!m) return;
-+    m->sel = 0;
-+    m->src = it;
-+    g_ptr_array_add(sh->stack, m);
-+    list_changed(sh, 60 * (gtk_widget_get_allocated_height(sh->area) / 1080.0));
-+    ui_sound(sh, "menu-popup");
-+}
-+
-+static void close_overlay(Shell *sh)
-+{
-+    if (sh->overlay) { menu_unref(sh->overlay); sh->overlay = NULL; }
-+}
-+
-+static void activate_item(Shell *sh, Item *it);
-+
-+static void f_run_pending(Shell *sh, Item *it)
-+{
-+    (void)it;
-+    if (sh->pending_cmd) spawn_shell_cmd(sh, sh->pending_cmd, FALSE, FALSE);
-+    g_clear_pointer(&sh->pending_cmd, g_free);
-+}
-+static void f_noop(Shell *sh, Item *it) { (void)sh; (void)it; }
-+static void f_opt_select(Shell *sh, Item *it) { (void)it; if (sh->opt_item) activate_item(sh, sh->opt_item); }
-+static void f_opt_info(Shell *sh, Item *it) { (void)it; sh->show_info = TRUE; }
-+static void f_opt_refresh(Shell *sh, Item *it)
-+{
-+    (void)it;
-+    g_hash_table_remove_all(sh->cache);
-+    if (sh->stack->len) {
-+        Menu *top = g_ptr_array_index(sh->stack, sh->stack->len - 1);
-+        Item *src = top->src;
-+        if (src && src->build) {
-+            Menu *n = src->build(sh, src);
-+            n->sel = MIN(top->sel, (int)n->items->len - 1);
-+            n->src = src;
-+            menu_unref(top);
-+            g_ptr_array_index(sh->stack, sh->stack->len - 1) = n;
-         }
--        return TRUE;
-     }
--    if (event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter || event->keyval == GDK_KEY_space) {
--        if (shell->visible_buttons->len)
--            gtk_button_clicked(GTK_BUTTON(g_ptr_array_index(shell->visible_buttons, shell->selected_app)));
--        return TRUE;
-+    toast(sh, "Refreshed");
-+}
-+static void f_quit(Shell *sh, Item *it) { (void)it; g_application_quit(sh->app); }
-+
-+static void open_overlay(Shell *sh, Menu *o) { close_overlay(sh); sh->overlay = o; }
-+
-+static void open_confirm(Shell *sh, const char *label, const char *cmd)
-+{
-+    g_free(sh->pending_cmd);
-+    sh->pending_cmd = g_strdup(cmd);
-+    char *t = g_strdup_printf("%s?", label);
-+    Menu *o = menu_new(t);
-+    g_free(t);
-+    m_func(o, "No", NULL, "", f_noop, NULL);
-+    m_func(o, "Yes", NULL, "", f_run_pending, NULL);
-+    open_overlay(sh, o);
-+}
-+
-+static void open_options(Shell *sh)
-+{
-+    Menu *m = cur_menu(sh);
-+    if (!m->items->len) return;
-+    sh->opt_item = g_ptr_array_index(m->items, m->sel);
-+    Menu *o = menu_new(sh->opt_item->label);
-+    m_func(o, "Select", NULL, "", f_opt_select, NULL);
-+    m_func(o, "Information", NULL, "", f_opt_info, NULL);
-+    m_func(o, "Refresh", NULL, "", f_opt_refresh, NULL);
-+    open_overlay(sh, o);
-+}
-+
-+static void open_quick_menu(Shell *sh)
-+{
-+    Menu *o = menu_new("Quick Menu");
-+    m_func(o, "Resume", NULL, "", f_noop, NULL);
-+    Item *x = m_cmd(o, "Restart System", NULL, "", "systemctl reboot", F_CONFIRM);
-+    (void)x;
-+    m_cmd(o, "Turn Off System", NULL, "", "systemctl poweroff", F_CONFIRM);
-+    m_func(o, "Log Out", NULL, "", f_quit, NULL);
-+    open_overlay(sh, o);
-+}
-+
-+static void activate_item(Shell *sh, Item *it)
-+{
-+    switch (it->act) {
-+    case A_NONE: break;
-+    case A_APP: launch_app_entry(sh, it->app, it->flags & F_RECENT); break;
-+    case A_CMD:
-+        if (!it->avail) { toast(sh, "%s is not available - required program not installed", it->label); break; }
-+        if (it->flags & F_CONFIRM) { char *c = pick_cmd(it->cmd); open_confirm(sh, it->label, c); g_free(c); }
-+        else do_command(sh, it);
-+        break;
-+    case A_SUB: push_menu(sh, it); break;
-+    case A_TOGGLE: {
-+        gboolean cur = cfg_bool(sh, it->cmd, !strcmp(it->value, "on"));
-+        cfg_set(sh, it->cmd, cur ? "off" : "on");
-+        break;
-+    }
-+    case A_CHOICE: {
-+        char **ch = g_strsplit(it->choices, "|", -1);
-+        const char *cur = cfg_get(sh, it->cmd, it->value);
-+        int idx = 0, n = g_strv_length(ch);
-+        for (int i = 0; i < n; i++) if (!strcmp(ch[i], cur)) idx = i;
-+        cfg_set(sh, it->cmd, ch[(idx + 1) % n]);
-+        g_strfreev(ch);
-+        break;
-     }
--    if (event->keyval == GDK_KEY_Escape || event->keyval == GDK_KEY_q) {
--        gtk_widget_destroy(shell->window);
-+    case A_SET: cfg_set(sh, it->cmd, it->value); break;
-+    case A_FUNC: if (it->func) it->func(sh, it); break;
-+    case A_QUIT: g_application_quit(sh->app); break;
-+    }
-+}
-+
-+static gboolean handle_key(Shell *sh, guint key)
-+{
-+    gint64 n = now_ms();
-+    gboolean nav = key == GDK_KEY_Up || key == GDK_KEY_Down || key == GDK_KEY_Left || key == GDK_KEY_Right;
-+    if (nav && n - sh->last_key < 40) return TRUE;   /* tame key repeat */
-+    if (nav) sh->last_key = n;
-+    if (sh->overlay) {
-+        Menu *o = sh->overlay;
-+        switch (key) {
-+        case GDK_KEY_Up: if (o->sel > 0) o->sel--; break;
-+        case GDK_KEY_Down: if (o->sel < (int)o->items->len - 1) o->sel++; break;
-+        case GDK_KEY_Return: case GDK_KEY_KP_Enter: {
-+            Item *it = g_ptr_array_index(o->items, o->sel);
-+            menu_ref(o);
-+            sh->overlay = NULL;      /* actions may open a new overlay */
-+            activate_item(sh, it);
-+            menu_unref(o);
-+            break;
-+        }
-+        case GDK_KEY_Escape: case GDK_KEY_BackSpace: case GDK_KEY_F5: case GDK_KEY_space: close_overlay(sh); break;
-+        }
-         return TRUE;
-     }
--    return FALSE;
-+    Menu *m = cur_menu(sh);
-+    switch (key) {
-+    case GDK_KEY_Left: if (sh->stack->len) pop_menu(sh); else move_cat(sh, -1); break;
-+    case GDK_KEY_Right: if (!sh->stack->len) move_cat(sh, 1); break;
-+    case GDK_KEY_Tab: case GDK_KEY_ISO_Left_Tab: if (!sh->stack->len) move_cat(sh, -1); break;
-+    case GDK_KEY_F1: if (!sh->stack->len) move_cat(sh, 1); break;
-+    case GDK_KEY_Up: move_item(sh, -1); break;
-+    case GDK_KEY_Down: move_item(sh, 1); break;
-+    case GDK_KEY_Page_Up: move_item(sh, -5); break;
-+    case GDK_KEY_Page_Down: move_item(sh, 5); break;
-+    case GDK_KEY_Home: m->sel = 0; break;
-+    case GDK_KEY_End: m->sel = MAX(0, (int)m->items->len - 1); break;
-+    case GDK_KEY_Return: case GDK_KEY_KP_Enter:
-+        if (m->items->len) activate_item(sh, g_ptr_array_index(m->items, m->sel));
-+        break;
-+    case GDK_KEY_Escape:
-+        if (sh->stack->len) pop_menu(sh); else open_quick_menu(sh);
-+        break;
-+    case GDK_KEY_BackSpace: sh->opt_item = NULL; f_opt_refresh(sh, NULL); break;
-+    case GDK_KEY_space: open_options(sh); break;
-+    case GDK_KEY_F5: open_quick_menu(sh); break;
-+    case GDK_KEY_F4: sh->show_info = !sh->show_info; break;
-+    case GDK_KEY_q: g_application_quit(sh->app); break;
-+    default: return FALSE;
-+    }
-+    if (key != GDK_KEY_F4) sh->show_info = FALSE;
-+    gtk_widget_queue_draw(sh->area);
-+    return TRUE;
-+}
-+
-+static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer data)
-+{
-+    (void)w;
-+    return handle_key(data, e->keyval);
-+}
-+
-+/* ============================================================ test harness */
-+
-+static void snapshot(Shell *sh, const char *path)
-+{
-+    int w = gtk_widget_get_allocated_width(sh->area), h = gtk_widget_get_allocated_height(sh->area);
-+    cairo_surface_t *sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-+    cairo_t *cr = cairo_create(sf);
-+    render(sh, cr, w, h);
-+    cairo_destroy(cr);
-+    cairo_surface_write_to_png(sf, path);
-+    cairo_surface_destroy(sf);
+     return FALSE;
  }
  
 -static void activate(GtkApplication *application, gpointer data)
@@ -4038,6 +3698,262 @@ index 47b9728..99d6a38 100644
 -    if (shell->visible_buttons->len) {
 -        gtk_widget_set_name(shell->app_count, "app-count");
 -        update_selection(shell, 0);
++static gboolean on_tick(GtkWidget *wd, GdkFrameClock *fc, gpointer data)
++{
++    (void)fc;
++    Shell *sh = data;
++    gint64 n = now_ms();
++    double dt = sh->last_tick ? (n - sh->last_tick) / 1000.0 : 0.016;
++    sh->last_tick = n;
++    if (dt > 0.1) dt = 0.1;
++    sh->t += dt;
++    Menu *m = cur_menu(sh);
++    double v0[6] = { sh->cat_pos, sh->item_pos, sh->list_a, sh->list_dx, sh->dim, sh->info_a };
++    approach(sh, &sh->cat_pos, sh->cat, 12, dt);
++    approach(sh, &sh->item_pos, m->sel, 14, dt);
++    approach(sh, &sh->list_a, 1, 9, dt);
++    approach(sh, &sh->list_dx, 0, 11, dt);
++    approach(sh, &sh->dim, sh->overlay ? 1 : 0, 12, dt);
++    approach(sh, &sh->info_a, sh->show_info ? 1 : 0, 12, dt);
++    double v1[6] = { sh->cat_pos, sh->item_pos, sh->list_a, sh->list_dx, sh->dim, sh->info_a };
++    sh->animating = memcmp(v0, v1, sizeof v0) != 0;
++    if (sh->particles) xmb_particles_step(sh->part, NPART, dt);
++    gboolean need = sh->animating || sh->waves || sh->particles || (sh->toast && n < sh->toast_until + 500);
++    gint64 min_gap = sh->animating ? 14 : 1000 / sh->fps - 3;
++    if (need && n - sh->last_draw >= min_gap) {
++        sh->last_draw = n;
++        gtk_widget_queue_draw(wd);
++    }
++    return G_SOURCE_CONTINUE;
++}
++
++/* ================================================================== input */
++
++static void ui_sound(Shell *sh, const char *ev)
++{
++    if (!sh->sounds || now_ms() - sh->last_snd < 90 || !g_find_program_in_path("canberra-gtk-play")) return;
++    sh->last_snd = now_ms();
++    char *cmd = g_strdup_printf("canberra-gtk-play -i %s", ev);
++    spawn_shell_cmd(sh, cmd, FALSE, FALSE);
++    g_free(cmd);
++}
++
++static void list_changed(Shell *sh, double dx)
++{
++    sh->list_a = 0;
++    sh->list_dx = dx;
++    Menu *m = cur_menu(sh);
++    sh->item_pos = m->sel;
++}
++
++static void move_cat(Shell *sh, int dir)
++{
++    int n = sh->cat + dir;
++    if (n < 0 || n >= NCAT) return;
++    sh->cat = n;
++    sh->show_info = FALSE;
++    list_changed(sh, dir * 70 * (gtk_widget_get_allocated_height(sh->area) / 1080.0));
++    ui_sound(sh, "button-pressed");
++}
++static void move_item(Shell *sh, int dir)
++{
++    Menu *m = cur_menu(sh);
++    int n = CLAMP(m->sel + dir, 0, (int)m->items->len - 1);
++    if (n != m->sel) { m->sel = n; ui_sound(sh, "button-pressed"); }
++}
++static void pop_menu(Shell *sh)
++{
++    if (!sh->stack->len) return;
++    menu_unref(g_ptr_array_steal_index(sh->stack, sh->stack->len - 1));
++    list_changed(sh, -60 * (gtk_widget_get_allocated_height(sh->area) / 1080.0));
++    ui_sound(sh, "menu-popup");
++}
++static void push_menu(Shell *sh, Item *it)
++{
++    Menu *m = it->child ? menu_ref(it->child) : (it->build ? it->build(sh, it) : NULL);
++    if (!m) return;
++    m->sel = 0;
++    m->src = it;
++    g_ptr_array_add(sh->stack, m);
++    list_changed(sh, 60 * (gtk_widget_get_allocated_height(sh->area) / 1080.0));
++    ui_sound(sh, "menu-popup");
++}
++
++static void close_overlay(Shell *sh)
++{
++    if (sh->overlay) { menu_unref(sh->overlay); sh->overlay = NULL; }
++}
++
++static void activate_item(Shell *sh, Item *it);
++
++static void f_run_pending(Shell *sh, Item *it)
++{
++    (void)it;
++    if (sh->pending_cmd) spawn_shell_cmd(sh, sh->pending_cmd, FALSE, FALSE);
++    g_clear_pointer(&sh->pending_cmd, g_free);
++}
++static void f_noop(Shell *sh, Item *it) { (void)sh; (void)it; }
++static void f_opt_select(Shell *sh, Item *it) { (void)it; if (sh->opt_item) activate_item(sh, sh->opt_item); }
++static void f_opt_info(Shell *sh, Item *it) { (void)it; sh->show_info = TRUE; }
++static void f_opt_refresh(Shell *sh, Item *it)
++{
++    (void)it;
++    g_hash_table_remove_all(sh->cache);
++    if (sh->stack->len) {
++        Menu *top = g_ptr_array_index(sh->stack, sh->stack->len - 1);
++        Item *src = top->src;
++        if (src && src->build) {
++            Menu *n = src->build(sh, src);
++            n->sel = MIN(top->sel, (int)n->items->len - 1);
++            n->src = src;
++            menu_unref(top);
++            g_ptr_array_index(sh->stack, sh->stack->len - 1) = n;
++        }
+     }
++    toast(sh, "Refreshed");
++}
++static void f_quit(Shell *sh, Item *it) { (void)it; g_application_quit(sh->app); }
++
++static void open_overlay(Shell *sh, Menu *o) { close_overlay(sh); sh->overlay = o; }
++
++static void open_confirm(Shell *sh, const char *label, const char *cmd)
++{
++    g_free(sh->pending_cmd);
++    sh->pending_cmd = g_strdup(cmd);
++    char *t = g_strdup_printf("%s?", label);
++    Menu *o = menu_new(t);
++    g_free(t);
++    m_func(o, "No", NULL, "", f_noop, NULL);
++    m_func(o, "Yes", NULL, "", f_run_pending, NULL);
++    open_overlay(sh, o);
++}
++
++static void open_options(Shell *sh)
++{
++    Menu *m = cur_menu(sh);
++    if (!m->items->len) return;
++    sh->opt_item = g_ptr_array_index(m->items, m->sel);
++    Menu *o = menu_new(sh->opt_item->label);
++    m_func(o, "Select", NULL, "", f_opt_select, NULL);
++    m_func(o, "Information", NULL, "", f_opt_info, NULL);
++    m_func(o, "Refresh", NULL, "", f_opt_refresh, NULL);
++    open_overlay(sh, o);
++}
++
++static void open_quick_menu(Shell *sh)
++{
++    Menu *o = menu_new("Quick Menu");
++    m_func(o, "Resume", NULL, "", f_noop, NULL);
++    Item *x = m_cmd(o, "Restart System", NULL, "", "systemctl reboot", F_CONFIRM);
++    (void)x;
++    m_cmd(o, "Turn Off System", NULL, "", "systemctl poweroff", F_CONFIRM);
++    m_func(o, "Log Out", NULL, "", f_quit, NULL);
++    open_overlay(sh, o);
++}
++
++static void activate_item(Shell *sh, Item *it)
++{
++    switch (it->act) {
++    case A_NONE: break;
++    case A_APP: launch_app_entry(sh, it->app, it->flags & F_RECENT); break;
++    case A_CMD:
++        if (!it->avail) { toast(sh, "%s is not available - required program not installed", it->label); break; }
++        if (it->flags & F_CONFIRM) { char *c = pick_cmd(it->cmd); open_confirm(sh, it->label, c); g_free(c); }
++        else do_command(sh, it);
++        break;
++    case A_SUB: push_menu(sh, it); break;
++    case A_TOGGLE: {
++        gboolean cur = cfg_bool(sh, it->cmd, !strcmp(it->value, "on"));
++        cfg_set(sh, it->cmd, cur ? "off" : "on");
++        break;
++    }
++    case A_CHOICE: {
++        char **ch = g_strsplit(it->choices, "|", -1);
++        const char *cur = cfg_get(sh, it->cmd, it->value);
++        int idx = 0, n = g_strv_length(ch);
++        for (int i = 0; i < n; i++) if (!strcmp(ch[i], cur)) idx = i;
++        cfg_set(sh, it->cmd, ch[(idx + 1) % n]);
++        g_strfreev(ch);
++        break;
++    }
++    case A_SET: cfg_set(sh, it->cmd, it->value); break;
++    case A_FUNC: if (it->func) it->func(sh, it); break;
++    case A_QUIT: g_application_quit(sh->app); break;
++    }
++}
++
++static gboolean handle_key(Shell *sh, guint key)
++{
++    gint64 n = now_ms();
++    gboolean nav = key == GDK_KEY_Up || key == GDK_KEY_Down || key == GDK_KEY_Left || key == GDK_KEY_Right;
++    if (nav && n - sh->last_key < 40) return TRUE;   /* tame key repeat */
++    if (nav) sh->last_key = n;
++    if (sh->overlay) {
++        Menu *o = sh->overlay;
++        switch (key) {
++        case GDK_KEY_Up: if (o->sel > 0) o->sel--; break;
++        case GDK_KEY_Down: if (o->sel < (int)o->items->len - 1) o->sel++; break;
++        case GDK_KEY_Return: case GDK_KEY_KP_Enter: {
++            Item *it = g_ptr_array_index(o->items, o->sel);
++            menu_ref(o);
++            sh->overlay = NULL;      /* actions may open a new overlay */
++            activate_item(sh, it);
++            menu_unref(o);
++            break;
++        }
++        case GDK_KEY_Escape: case GDK_KEY_BackSpace: case GDK_KEY_F5: case GDK_KEY_space: close_overlay(sh); break;
++        }
++        return TRUE;
++    }
++    Menu *m = cur_menu(sh);
++    switch (key) {
++    case GDK_KEY_Left: if (sh->stack->len) pop_menu(sh); else move_cat(sh, -1); break;
++    case GDK_KEY_Right: if (!sh->stack->len) move_cat(sh, 1); break;
++    case GDK_KEY_Tab: case GDK_KEY_ISO_Left_Tab: if (!sh->stack->len) move_cat(sh, -1); break;
++    case GDK_KEY_F1: if (!sh->stack->len) move_cat(sh, 1); break;
++    case GDK_KEY_Up: move_item(sh, -1); break;
++    case GDK_KEY_Down: move_item(sh, 1); break;
++    case GDK_KEY_Page_Up: move_item(sh, -5); break;
++    case GDK_KEY_Page_Down: move_item(sh, 5); break;
++    case GDK_KEY_Home: m->sel = 0; break;
++    case GDK_KEY_End: m->sel = MAX(0, (int)m->items->len - 1); break;
++    case GDK_KEY_Return: case GDK_KEY_KP_Enter:
++        if (m->items->len) activate_item(sh, g_ptr_array_index(m->items, m->sel));
++        break;
++    case GDK_KEY_Escape:
++        if (sh->stack->len) pop_menu(sh); else open_quick_menu(sh);
++        break;
++    case GDK_KEY_BackSpace: sh->opt_item = NULL; f_opt_refresh(sh, NULL); break;
++    case GDK_KEY_space: open_options(sh); break;
++    case GDK_KEY_F5: open_quick_menu(sh); break;
++    case GDK_KEY_F4: sh->show_info = !sh->show_info; break;
++    case GDK_KEY_q: g_application_quit(sh->app); break;
++    default: return FALSE;
++    }
++    if (key != GDK_KEY_F4) sh->show_info = FALSE;
++    gtk_widget_queue_draw(sh->area);
++    return TRUE;
++}
++
++static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer data)
++{
++    (void)w;
++    return handle_key(data, e->keyval);
++}
++
++/* ============================================================ test harness */
++
++static void snapshot(Shell *sh, const char *path)
++{
++    int w = gtk_widget_get_allocated_width(sh->area), h = gtk_widget_get_allocated_height(sh->area);
++    cairo_surface_t *sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++    cairo_t *cr = cairo_create(sf);
++    render(sh, cr, w, h);
++    cairo_destroy(cr);
++    cairo_surface_write_to_png(sf, path);
++    cairo_surface_destroy(sf);
++}
++
 +static gboolean run_test_step(gpointer data)
 +{
 +    Shell *sh = data;
@@ -4062,7 +3978,7 @@ index 47b9728..99d6a38 100644
 +            if (kv[0] && kv[1]) cfg_set(sh, kv[0], kv[1]);
 +            g_strfreev(kv);
 +        }
-     }
++    }
 +    g_timeout_add(sh->test_steps[sh->test_i] && !strcmp(sh->test_steps[sh->test_i], "dump") ? 50 : 350, run_test_step, sh);
 +    return G_SOURCE_REMOVE;
 +}
@@ -4139,12 +4055,7 @@ index 47b9728..99d6a38 100644
 +    sh->cfg_dir = g_build_filename(g_get_user_config_dir(), "sgbu", NULL);
 +    sh->cfg_path = g_build_filename(sh->cfg_dir, "xmb.conf", NULL);
 +    cfg_load(sh);
-+    for (int i = 0; i < NPART; i++) {
-+        Particle *p = &sh->part[i];
-+        p->x = g_random_double(); p->y = g_random_double();
-+        p->vx = (g_random_double() - 0.3) * 0.01; p->vy = -0.006 - g_random_double() * 0.012;
-+        p->s = 1 + g_random_double() * 2.2; p->ph = g_random_double() * 6.28;
-+    }
++    xmb_particles_init(sh->part, NPART);
 +    /* optional: --test "right down snap:/tmp/a.png dump"  (headless regression driver) */
 +    int gtk_argc = 1;
 +    for (int i = 1; i < argc; i++) {

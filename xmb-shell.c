@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include "login/xmb-draw.h"
 
 #define CFG "SGBU_XMB_"
 #define NPART 70
@@ -64,7 +65,6 @@ typedef struct { GDesktopAppInfo *info; char *name; char *icon; } AppEntry;
 typedef struct { char *name; char *icon; GPtrArray *apps; } Category;
 
 typedef struct { char *name; const char *theme_icon; Menu *root; } Cat;
-typedef struct { double x, y, vx, vy, s, ph; } Particle;
 typedef struct { char *text; gint64 at; } CacheEntry;
 
 struct Shell {
@@ -1192,7 +1192,7 @@ static Menu *build_background(Shell *sh, Item *it)
 {
     (void)sh;
     Menu *m = menu_new(it->label);
-    m_choice(m, "Background Colour", "preferences-desktop-theme", "Automatic follows the month like the PS3", "COLOR", "auto|blue|purple|green|red|cyan", "auto");
+    m_choice(m, "Background Colour", "preferences-desktop-theme", "auto changes colour every month like the PS3", "COLOR", "auto|black|silver|rose|teal|pink|lime|blue|cyan|purple|green|orange|brown|red", "auto");
     m_toggle(m, "Wave Effects", "applications-graphics", "Animated flowing ribbons", "WAVES", "on");
     m_toggle(m, "Particle Effects", "applications-graphics", "Drifting dust particles", "PARTICLES", "on");
     m_sub(m, "Background Image", "image-x-generic", "Custom wallpaper from ~/.config/sgbu/backgrounds", build_bgimages, NULL);
@@ -1539,79 +1539,11 @@ static void apply_settings(Shell *sh)
 
 /* ================================================================ drawing */
 
-static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-
 static void approach(Shell *sh, double *v, double target, double rate, double dt)
 {
     if (!sh->anim) { *v = target; return; }
     *v += (target - *v) * (1 - exp(-rate * dt));
     if (fabs(*v - target) < 0.002) *v = target;
-}
-
-typedef struct { double r, g, b; } RGB;
-static RGB base_color(Shell *sh)
-{
-    static const int month[12][3] = { {14,35,92},{30,34,105},{18,64,105},{15,78,100},{13,88,83},{18,78,64},
-        {20,67,68},{30,59,83},{55,52,92},{72,45,91},{54,39,91},{34,39,108} };
-    int c[3] = { 14, 35, 92 };
-    const char *n = sh->bgcolor;
-    if (!strcmp(n, "purple")) { c[0] = 52; c[1] = 30; c[2] = 91; }
-    else if (!strcmp(n, "green")) { c[0] = 14; c[1] = 67; c[2] = 61; }
-    else if (!strcmp(n, "red")) { c[0] = 91; c[1] = 31; c[2] = 43; }
-    else if (!strcmp(n, "cyan")) { c[0] = 10; c[1] = 65; c[2] = 83; }
-    else if (!strcmp(n, "auto")) {
-        GDateTime *d = g_date_time_new_now_local();
-        int mo = g_date_time_get_month(d) - 1;
-        g_date_time_unref(d);
-        for (int i = 0; i < 3; i++) c[i] = month[mo][i];
-    }
-    RGB r = { c[0] / 255.0, c[1] / 255.0, c[2] / 255.0 };
-    return r;
-}
-
-static void text(cairo_t *cr, const char *s, double x, double y, double size, double alpha, int align, double maxw)
-{
-    if (!s || !*s || alpha < 0.01) return;
-    PangoLayout *l = pango_cairo_create_layout(cr);
-    PangoFontDescription *fd = pango_font_description_new();
-    pango_font_description_set_family(fd, "Sans");
-    pango_font_description_set_weight(fd, PANGO_WEIGHT_LIGHT);
-    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
-    pango_layout_set_font_description(l, fd);
-    pango_layout_set_text(l, s, -1);
-    if (maxw > 0) { pango_layout_set_width(l, maxw * PANGO_SCALE); pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_END); }
-    int w, h;
-    pango_layout_get_pixel_size(l, &w, &h);
-    double px = align == 1 ? x - w / 2.0 : align == 2 ? x - w : x, py = y - h / 2.0;
-    cairo_set_source_rgba(cr, 0, 0, 0, alpha * 0.35);
-    cairo_move_to(cr, px + size * 0.04, py + size * 0.06);
-    pango_cairo_show_layout(cr, l);
-    cairo_set_source_rgba(cr, 1, 1, 1, alpha);
-    cairo_move_to(cr, px, py);
-    pango_cairo_show_layout(cr, l);
-    cairo_new_path(cr);
-    pango_font_description_free(fd);
-    g_object_unref(l);
-}
-
-static void person(cairo_t *cr, double x, double y, double s)
-{
-    cairo_arc(cr, x, y - 0.17 * s, 0.17 * s, 0, 2 * M_PI);
-    cairo_fill(cr);
-    cairo_move_to(cr, x - 0.34 * s, y + 0.42 * s);
-    cairo_arc(cr, x, y + 0.42 * s, 0.34 * s, M_PI, 2 * M_PI);
-    cairo_close_path(cr);
-    cairo_fill(cr);
-}
-
-static void rrect(cairo_t *cr, double x, double y, double w, double h, double r)
-{
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
-    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
-    cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
-    cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI / 2);
-    cairo_close_path(cr);
 }
 
 static void draw_glyph(cairo_t *cr, int idx, double cx, double cy, double S, double a)
@@ -1698,6 +1630,56 @@ static void draw_glyph(cairo_t *cr, int idx, double cx, double cy, double S, dou
         cairo_set_source_rgba(cr, 1, 1, 1, a);
         person(cr, -0.14, 0.0, 0.95);
         break;
+    case 9:   /* folder */
+        rrect(cr, -0.42, -0.18, 0.84, 0.52, 0.06); cairo_fill(cr);
+        cairo_rectangle(cr, -0.42, -0.31, 0.36, 0.16); cairo_fill(cr);
+        break;
+    case 10:  /* speaker */
+        cairo_move_to(cr, -0.42, -0.12); cairo_line_to(cr, -0.2, -0.12); cairo_line_to(cr, 0.05, -0.33);
+        cairo_line_to(cr, 0.05, 0.33); cairo_line_to(cr, -0.2, 0.12); cairo_line_to(cr, -0.42, 0.12);
+        cairo_close_path(cr); cairo_fill(cr);
+        cairo_new_path(cr); cairo_arc(cr, 0.07, 0, 0.2, -0.9, 0.9); cairo_stroke(cr);
+        cairo_new_path(cr); cairo_arc(cr, 0.07, 0, 0.37, -0.9, 0.9); cairo_stroke(cr);
+        break;
+    case 11:  /* monitor */
+        rrect(cr, -0.44, -0.3, 0.88, 0.52, 0.05); cairo_stroke(cr);
+        cairo_move_to(cr, 0, 0.22); cairo_line_to(cr, 0, 0.36); cairo_stroke(cr);
+        cairo_move_to(cr, -0.2, 0.38); cairo_line_to(cr, 0.2, 0.38); cairo_stroke(cr);
+        break;
+    case 12:  /* clock */
+        cairo_arc(cr, 0, 0, 0.38, 0, 2 * M_PI); cairo_stroke(cr);
+        cairo_move_to(cr, 0, -0.24); cairo_line_to(cr, 0, 0); cairo_line_to(cr, 0.18, 0.09); cairo_stroke(cr);
+        break;
+    case 13:  /* lock */
+        rrect(cr, -0.28, -0.04, 0.56, 0.42, 0.06); cairo_fill(cr);
+        cairo_new_path(cr); cairo_arc(cr, 0, -0.06, 0.17, M_PI, 2 * M_PI); cairo_stroke(cr);
+        break;
+    case 14:  /* power */
+        cairo_arc(cr, 0, 0.03, 0.31, -M_PI / 2 + 0.6, 3 * M_PI / 2 - 0.6); cairo_stroke(cr);
+        cairo_move_to(cr, 0, -0.4); cairo_line_to(cr, 0, -0.02); cairo_stroke(cr);
+        break;
+    case 15:  /* info */
+        cairo_arc(cr, 0, 0, 0.38, 0, 2 * M_PI); cairo_stroke(cr);
+        cairo_arc(cr, 0, -0.18, 0.05, 0, 2 * M_PI); cairo_fill(cr);
+        cairo_move_to(cr, 0, -0.05); cairo_line_to(cr, 0, 0.22); cairo_stroke(cr);
+        break;
+    case 16:  /* printer */
+        rrect(cr, -0.42, -0.04, 0.84, 0.38, 0.05); cairo_stroke(cr);
+        cairo_rectangle(cr, -0.24, -0.38, 0.48, 0.32); cairo_stroke(cr);
+        cairo_rectangle(cr, -0.24, 0.13, 0.48, 0.25); cairo_stroke(cr);
+        break;
+    case 17:  /* play */
+        cairo_move_to(cr, -0.2, -0.34); cairo_line_to(cr, 0.32, 0); cairo_line_to(cr, -0.2, 0.34);
+        cairo_close_path(cr); cairo_fill(cr);
+        break;
+    case 18:  /* wifi / network */
+        for (int k = 0; k < 3; k++) { cairo_new_path(cr); cairo_arc(cr, 0, 0.3, 0.2 + 0.17 * k, -2.3, -0.84); cairo_stroke(cr); }
+        cairo_arc(cr, 0, 0.3, 0.05, 0, 2 * M_PI); cairo_fill(cr);
+        break;
+    case 19:  /* refresh / history */
+        cairo_arc(cr, 0, 0, 0.34, 0.5, 2 * M_PI - 0.4); cairo_stroke(cr);
+        cairo_move_to(cr, 0.34, -0.2); cairo_line_to(cr, 0.34, 0.06); cairo_line_to(cr, 0.1, -0.02); cairo_close_path(cr); cairo_fill(cr);
+        break;
     default:
         cairo_arc(cr, 0, 0, 0.32, 0, 2 * M_PI); cairo_stroke(cr);
         cairo_arc(cr, 0, 0, 0.1, 0, 2 * M_PI); cairo_fill(cr);
@@ -1721,6 +1703,27 @@ static GdkPixbuf *icon_pix(Shell *sh, const char *name, int size)
         p = gtk_icon_theme_load_icon(gtk_icon_theme_get_default(), name, size, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
     g_hash_table_insert(sh->icons, key, p);
     return p;
+}
+
+/* Map freedesktop icon names to the drawn XMB glyphs (8 = no match). */
+static int glyph_for_icon(const char *n)
+{
+    static const struct { const char *k; int g; } map[] = {
+        { "folder-pictures", 2 }, { "folder-music", 3 }, { "folder-videos", 4 }, { "folder-games", 5 },
+        { "document-open-recent", 19 }, { "view-refresh", 19 }, { "image-", 2 }, { "audio-volume", 10 }, { "audio-card", 10 },
+        { "audio-x", 3 }, { "multimedia-audio", 3 }, { "video-display", 11 }, { "video-x", 4 }, { "multimedia-video", 4 },
+        { "preferences-system-time", 12 }, { "system-time", 12 }, { "clock", 12 }, { "lock", 13 }, { "password", 13 },
+        { "system-shutdown", 14 }, { "system-reboot", 14 }, { "system-suspend", 14 }, { "battery", 14 }, { "system-log-out", 14 },
+        { "system-switch-user", 0 }, { "avatar", 0 }, { "system-users", 0 }, { "user-", 0 },
+        { "dialog-information", 15 }, { "utilities-system-monitor", 15 }, { "computer", 15 },
+        { "preferences-system-network", 18 }, { "network-", 18 }, { "web-browser", 6 }, { "network-workgroup", 6 },
+        { "printer", 16 }, { "media-playback", 17 }, { "view-presentation", 17 },
+        { "input-gaming", 5 }, { "applications-games", 5 }, { "steam", 5 }, { "retroarch", 5 }, { "discord", 7 },
+        { "preferences-desktop-wallpaper", 2 }, { "preferences-desktop-theme", 1 }, { "preferences-system", 1 },
+        { "emblem-system", 1 }, { "applications-system", 1 }, { "folder", 9 }, { "drive-", 9 }, { NULL, 0 } };
+    if (!n) return 8;
+    for (int i = 0; map[i].k; i++) if (strstr(n, map[i].k)) return map[i].g;
+    return 8;
 }
 
 static void draw_icon(Shell *sh, cairo_t *cr, const char *name, int glyph, double cx, double cy, double S, double a)
@@ -1773,132 +1776,48 @@ static void render(Shell *sh, cairo_t *cr, int w, int h)
 {
     double s = fmin(w / 1920.0, h / 1080.0);
     if (s < 0.4) s = 0.4;
-    RGB c = base_color(sh);
-    double t = sh->t;
+    Palette pal = xmb_palette(sh->bgcolor);
+    RGB c = rgb_mix(pal.top, pal.bottom, 0.5);
+    xmb_draw_background(cr, w, h, sh->t, pal, sh->bg_pix, sh->waves, sh->particles, sh->part, NPART);
 
-    /* ---- background */
-    cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, 0, h);
-    cairo_pattern_add_color_stop_rgb(g, 0, c.r * 0.9, c.g * 0.9, c.b * 1.0);
-    cairo_pattern_add_color_stop_rgb(g, 1, c.r + (1 - c.r) * 0.38, c.g + (1 - c.g) * 0.42, c.b + (1 - c.b) * 0.42);
-    cairo_set_source(cr, g);
-    cairo_paint(cr);
-    cairo_pattern_destroy(g);
-    if (sh->bg_pix) {
-        double sc = fmax((double)w / gdk_pixbuf_get_width(sh->bg_pix), (double)h / gdk_pixbuf_get_height(sh->bg_pix));
-        cairo_save(cr);
-        cairo_translate(cr, (w - gdk_pixbuf_get_width(sh->bg_pix) * sc) / 2, (h - gdk_pixbuf_get_height(sh->bg_pix) * sc) / 2);
-        cairo_scale(cr, sc, sc);
-        gdk_cairo_set_source_pixbuf(cr, sh->bg_pix, 0, 0);
-        cairo_paint(cr);
-        cairo_restore(cr);
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
-        cairo_paint(cr);
-    }
-    cairo_pattern_t *glow = cairo_pattern_create_radial(w * 0.5, h * 1.05, 0, w * 0.5, h * 1.05, h * 0.9);
-    cairo_pattern_add_color_stop_rgba(glow, 0, 1, 1, 1, 0.22);
-    cairo_pattern_add_color_stop_rgba(glow, 1, 1, 1, 1, 0);
-    cairo_set_source(cr, glow);
-    cairo_paint(cr);
-    cairo_pattern_destroy(glow);
-
-    if (sh->waves) {
-        for (int k = 0; k < 4; k++) {
-            double step = 24 * s + 6, amp = h * (0.05 + 0.012 * k), base = h * (0.52 + 0.09 * k);
-            double sp = 0.16 + 0.05 * k, f = 1.6 + 0.45 * k, th = h * (0.05 + 0.03 * k);
-            cairo_move_to(cr, 0, h);
-            GArray *top = g_array_new(FALSE, FALSE, sizeof(double));
-            for (double x = 0; x <= w + step; x += step) {
-                double u = x / w;
-                double y = base + amp * sin(u * f * M_PI + t * sp + k * 1.9) + amp * 0.45 * sin(u * 4.3 * M_PI - t * sp * 0.7 + k);
-                g_array_append_val(top, y);
-                cairo_line_to(cr, x, y);
-            }
-            int n = top->len;
-            for (int i = n - 1; i >= 0; i--) {
-                double x = i * step, u = x / w;
-                double y = g_array_index(top, double, i) + th * (0.6 + 0.4 * sin(u * 3 * M_PI + t * 0.2 + k));
-                cairo_line_to(cr, x, y);
-            }
-            cairo_close_path(cr);
-            g_array_free(top, TRUE);
-            cairo_pattern_t *rg = cairo_pattern_create_linear(0, 0, w, 0);
-            cairo_pattern_add_color_stop_rgba(rg, 0, 1, 1, 1, 0.0);
-            cairo_pattern_add_color_stop_rgba(rg, 0.35 + 0.1 * sin(t * 0.1 + k), 1, 1, 1, 0.10 + 0.02 * k);
-            cairo_pattern_add_color_stop_rgba(rg, 0.75, 1, 1, 1, 0.04);
-            cairo_pattern_add_color_stop_rgba(rg, 1, 1, 1, 1, 0.0);
-            cairo_set_source(cr, rg);
-            cairo_fill(cr);
-            cairo_pattern_destroy(rg);
-        }
-    }
-    if (sh->particles) {
-        for (int i = 0; i < NPART; i++) {
-            Particle *p = &sh->part[i];
-            double a = 0.25 + 0.35 * (0.5 + 0.5 * sin(t * 0.8 + p->ph));
-            cairo_set_source_rgba(cr, 1, 1, 1, a);
-            cairo_arc(cr, p->x * w, p->y * h, p->s * s, 0, 2 * M_PI);
-            cairo_fill(cr);
-        }
-    }
-
-    /* ---- header */
     update_sysline(sh);
-    GDateTime *now = g_date_time_new_now_local();
-    char *tm = g_date_time_format(now, sh->clock24 ? "%H:%M" : "%l:%M %p"), *dt = g_date_time_format(now, "%a %e %b");
-    g_date_time_unref(now);
-    text(cr, g_strstrip(tm), w - 70 * s, 70 * s, 46 * s, 1, 2, 0);
-    text(cr, dt, w - 70 * s, 118 * s, 22 * s, 0.85, 2, 0);
-    text(cr, sh->sysline, w - 70 * s, 150 * s, 16 * s, 0.6, 2, 0);
-    g_free(tm); g_free(dt);
+    xmb_draw_clock_panel(cr, w, h, sh->sysline, sh->clock24);
 
-    /* ---- categories */
-    double x0 = w * 0.24, bar_y = h * 0.27, spacing = 168 * s;
-    double bar_a = 1 - 0.35 * sh->dim - (sh->stack->len ? 0.25 : 0);
+    /* ---- category bar: flat pale icons, selected one larger with its name below */
+    double x0 = w * 0.295, bar_y = h * 0.269, spacing = 205 * s;
+    double bar_a = 1 - 0.30 * sh->dim - (sh->stack->len ? 0.25 : 0);
     for (int i = 0; i < NCAT; i++) {
-        double d = i - sh->cat_pos, ad = fabs(d);
-        double x = x0 + d * spacing + CLAMP(d, -1, 1) * 46 * s;
-        double sel = clamp01(1 - ad);
-        double a = (0.55 + 0.45 * sel) * bar_a * clamp01((x + 20 * s) / (x0 * 0.6));
-        double S = (62 + 26 * sel) * s;
-        if (sel > 0.05) {
-            cairo_pattern_t *rg = cairo_pattern_create_radial(x, bar_y, 0, x, bar_y, S * 1.2);
-            cairo_pattern_add_color_stop_rgba(rg, 0, 1, 1, 1, 0.28 * sel * bar_a);
-            cairo_pattern_add_color_stop_rgba(rg, 1, 1, 1, 1, 0);
-            cairo_set_source(cr, rg);
-            cairo_arc(cr, x, bar_y, S * 1.2, 0, 2 * M_PI);
-            cairo_fill(cr);
-            cairo_pattern_destroy(rg);
-        }
+        double d = i - sh->cat_pos, sel = clamp01(1 - fabs(d));
+        double x = x0 + d * spacing;
+        double a = (0.50 + 0.50 * sel) * bar_a * clamp01((x - 0.01 * w) / (0.07 * w));
+        double S = (86 + 42 * sel) * s;
         draw_icon(sh, cr, sh->theme_icons ? sh->cats[i].theme_icon : NULL, i, x, bar_y, S, a);
-        text(cr, sh->cats[i].name, x, bar_y + S * 0.78, 22 * s, sel * bar_a, 1, 0);
+        text(cr, sh->cats[i].name, x, bar_y + 68 * s, 24 * s, sel * bar_a, 1, 0);
     }
 
-    /* ---- vertical list */
+    /* ---- vertical list. Anchors measured from the PS3 XMB (1080p): selected item at 46.8% of the
+     * height, first item below +175, first item above -386 (above the category bar), 80 apart. */
     Menu *m = cur_menu(sh);
-    double row = 92 * s, cy0 = bar_y + 200 * s;
+    double sel_y = h * 0.468;
     for (guint i = 0; i < m->items->len; i++) {
         Item *it = g_ptr_array_index(m->items, i);
         double d = (double)i - sh->item_pos;
-        double y = cy0 + d * row + (d > 0 ? 24 * s * fmin(d, 1) : 0);
-        double a = clamp01((y - (bar_y + 100 * s)) / (70 * s)) * clamp01((h * 0.96 - y) / (90 * s));
-        if (a < 0.02) continue;
+        double off = d >= 0 ? (d <= 1 ? 175 * d : 175 + 80 * (d - 1))
+                            : (d >= -1 ? 386 * d : -386 + 80 * (d + 1));
+        double y = sel_y + off * s;
+        if (y < -90 * s || y > h + 90 * s) continue;
         double sel = clamp01(1 - fabs(d));
-        a *= (0.6 + 0.4 * sel) * sh->list_a * (1 - 0.5 * sh->dim);
+        double a = clamp01((fabs(y - bar_y) - 78 * s) / (56 * s));      /* slip behind the category bar */
+        a *= (0.58 + 0.42 * sel) * sh->list_a * (1 - 0.5 * sh->dim);
+        if (a < 0.02) continue;
         if (!it->avail && it->act != A_NONE) a *= 0.5;
-        double x = x0 + sh->list_dx, S = (46 + 22 * sel) * s, fs = (25 + 7 * sel) * s;
-        if (sel > 0.05) {
-            cairo_pattern_t *rg = cairo_pattern_create_radial(x, y, 0, x, y, S);
-            cairo_pattern_add_color_stop_rgba(rg, 0, 1, 1, 1, 0.22 * sel * sh->list_a);
-            cairo_pattern_add_color_stop_rgba(rg, 1, 1, 1, 1, 0);
-            cairo_set_source(cr, rg);
-            cairo_arc(cr, x, y, S, 0, 2 * M_PI);
-            cairo_fill(cr);
-            cairo_pattern_destroy(rg);
-        }
-        draw_icon(sh, cr, it->icon, 8, x, y, S, a);
-        text(cr, it->label, x + 58 * s, y - (sel > 0.5 && *it->desc ? 8 * s : 0), fs, a, 0, w * 0.52);
+        double x = x0 + sh->list_dx, S = (50 + 78 * sel) * s, fs = (26 + 9 * sel) * s;
+        int gl = glyph_for_icon(it->icon);
+        gboolean use_theme = sh->theme_icons || it->act == A_APP || it->icon[0] == '/' || gl == 8;
+        draw_icon(sh, cr, use_theme ? it->icon : NULL, gl, x, y, S, a);
+        text(cr, it->label, x + 116 * s, y - (sel > 0.5 && *it->desc ? 2 : 0) * s, fs, a, 0, w * 0.52);
         if (sel > 0.5 && *it->desc)
-            text(cr, it->desc, x + 58 * s, y + 20 * s, 17 * s, a * 0.75, 0, w * 0.5);
+            text(cr, it->desc, x + 116 * s, y + 31 * s, 21 * s, a * 0.85, 0, w * 0.5);
         char *tmp;
         const char *val = item_value(sh, it, &tmp);
         if (*val) text(cr, val, x0 + w * 0.46, y, 24 * s, a, 2, 0);
@@ -1979,15 +1898,7 @@ static gboolean on_tick(GtkWidget *wd, GdkFrameClock *fc, gpointer data)
     approach(sh, &sh->info_a, sh->show_info ? 1 : 0, 12, dt);
     double v1[6] = { sh->cat_pos, sh->item_pos, sh->list_a, sh->list_dx, sh->dim, sh->info_a };
     sh->animating = memcmp(v0, v1, sizeof v0) != 0;
-    if (sh->particles) {
-        for (int i = 0; i < NPART; i++) {
-            Particle *p = &sh->part[i];
-            p->x += p->vx * dt; p->y += p->vy * dt;
-            if (p->y < -0.02) { p->y = 1.02; p->x = g_random_double(); }
-            if (p->x < -0.02) p->x = 1.02;
-            if (p->x > 1.02) p->x = -0.02;
-        }
-    }
+    if (sh->particles) xmb_particles_step(sh->part, NPART, dt);
     gboolean need = sh->animating || sh->waves || sh->particles || (sh->toast && n < sh->toast_until + 500);
     gint64 min_gap = sh->animating ? 14 : 1000 / sh->fps - 3;
     if (need && n - sh->last_draw >= min_gap) {
@@ -2306,12 +2217,7 @@ int main(int argc, char **argv)
     sh->cfg_dir = g_build_filename(g_get_user_config_dir(), "sgbu", NULL);
     sh->cfg_path = g_build_filename(sh->cfg_dir, "xmb.conf", NULL);
     cfg_load(sh);
-    for (int i = 0; i < NPART; i++) {
-        Particle *p = &sh->part[i];
-        p->x = g_random_double(); p->y = g_random_double();
-        p->vx = (g_random_double() - 0.3) * 0.01; p->vy = -0.006 - g_random_double() * 0.012;
-        p->s = 1 + g_random_double() * 2.2; p->ph = g_random_double() * 6.28;
-    }
+    xmb_particles_init(sh->part, NPART);
     /* optional: --test "right down snap:/tmp/a.png dump"  (headless regression driver) */
     int gtk_argc = 1;
     for (int i = 1; i < argc; i++) {

@@ -13,7 +13,7 @@ LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
 
 all: $(TARGET) login
 
-$(TARGET): $(SRC)
+$(TARGET): $(SRC) login/xmb-draw.h
 	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LDLIBS)
 
 login: login/sgbu-dm login/sgbu-greeter

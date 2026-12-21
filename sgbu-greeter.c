@@ -331,8 +331,9 @@ static void render(cairo_t *cr, int w, int h)
 {
     double s = fmin(w / 1920.0, h / 1080.0);
     if (s < 0.4) s = 0.4;
-    RGB c = xmb_base_color(G.color);
-    xmb_draw_background(cr, w, h, G.t, c, G.bg, G.waves, G.particles, G.part, NPART);
+    Palette pal = xmb_palette(G.color);
+    RGB c = rgb_mix(pal.top, pal.bottom, 0.5);
+    xmb_draw_background(cr, w, h, G.t, pal, G.bg, G.waves, G.particles, G.part, NPART);
 
     /* header: logo / title left, clock right */
     if (G.logo) {
@@ -344,12 +345,7 @@ static void render(cairo_t *cr, int w, int h)
         cairo_paint_with_alpha(cr, 0.9);
         cairo_restore(cr);
     }
-    GDateTime *now = g_date_time_new_now_local();
-    char *tm = g_date_time_format(now, "%H:%M"), *dt = g_date_time_format(now, "%a %e %b");
-    g_date_time_unref(now);
-    text(cr, tm, w - 70 * s, 70 * s, 46 * s, 1, 2, 0);
-    text(cr, dt, w - 70 * s, 118 * s, 22 * s, 0.85, 2, 0);
-    g_free(tm); g_free(dt);
+    xmb_draw_clock_panel(cr, w, h, "", TRUE);
 
     double list_a = 1 - G.pass_a;
     text(cr, "Select a user", w / 2.0, h * 0.2, 38 * s, list_a, 1, 0);
@@ -372,7 +368,7 @@ static void render(cairo_t *cr, int w, int h)
     }
     if (G.st == ST_USERS && G.users->len) {
         char *l = g_strdup_printf("Session: %s", ((Sess *)G.sess->pdata[G.sess_i])->name);
-        text(cr, l, w / 2.0, cy + 188 * s + 120 * s, 20 * s, 0.7, 1, 0);
+        text(cr, l, w / 2.0, cy + 205 * s, 20 * s, 0.7, 1, 0);
         g_free(l);
         if (G.users->len == 0) text(cr, "No users found", w / 2.0, cy, 30 * s, 1, 1, 0);
     }
@@ -494,14 +490,7 @@ static gboolean on_tick(GtkWidget *wd, GdkFrameClock *fc, gpointer d)
     approach(&G.launch_a, G.st == ST_LAUNCH ? 1 : 0, 3, dt);
     approach(&G.shake, 0, 4, dt);
     gboolean anim = before != G.pos + G.pass_a + G.launch_a + G.shake;
-    if (G.particles)
-        for (int i = 0; i < NPART; i++) {
-            Particle *p = &G.part[i];
-            p->x += p->vx * dt; p->y += p->vy * dt;
-            if (p->y < -0.02) { p->y = 1.02; p->x = g_random_double(); }
-            if (p->x < -0.02) p->x = 1.02;
-            if (p->x > 1.02) p->x = -0.02;
-        }
+    if (G.particles) xmb_particles_step(G.part, NPART, dt);
     gboolean need = anim || G.waves || G.particles || G.st == ST_PASS;
     if (need && n - G.last_draw >= (anim ? 14 : 1000 / G.fps - 3)) { G.last_draw = n; gtk_widget_queue_draw(wd); }
     return G_SOURCE_CONTINUE;
@@ -662,12 +651,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--windowed")) windowed = TRUE;
     }
     load_config();
-    for (int i = 0; i < NPART; i++) {
-        Particle *p = &G.part[i];
-        p->x = g_random_double(); p->y = g_random_double();
-        p->vx = (g_random_double() - 0.3) * 0.01; p->vy = -0.006 - g_random_double() * 0.012;
-        p->s = 1 + g_random_double() * 2.2; p->ph = g_random_double() * 6.28;
-    }
+    xmb_particles_init(G.part, NPART);
     if (G.preview) { add_preview_data(); G.got_done = TRUE; }
     else {
         const char *fds = g_getenv("SGBU_FD");
