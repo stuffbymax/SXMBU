@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Switch to SXMBU
+Comment=Leave this desktop and return to the console interface
+Exec=sgbu-switch-session sgbu
+Icon=applications-games
+Terminal=false
+Categories=System;

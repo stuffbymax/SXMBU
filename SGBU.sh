@@ -18,6 +18,7 @@ USER_NAME="$(whoami)"
 GAMEPAD_PYTHON="/usr/local/bin/gamepad_to_keys.py"
 DIAGNOSTIC="/usr/local/bin/diagnostic.sh"
 XMB_SHELL="/usr/local/bin/sgbu-xmb-shell"
+SXMBU_WM="/usr/local/bin/sxmbu-wm"
 LOGIN_INSTALLER_DIR_NAME="login"
 LOG_FILE="$HOME/install_log.txt"
 
@@ -63,7 +64,7 @@ uninstall_sgbu() {
     [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]] || return 1
 
     local -a installed_files=(
-        "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_SHELL"
+        "$GAMEPAD_PYTHON" "$DIAGNOSTIC" "$XMB_SHELL" "$SXMBU_WM"
         "/usr/local/bin/sgbu-gyro-sensor.py"
         # files from older TTY-menu releases
         "/usr/local/bin/bootmenu.sh" "/usr/local/bin/sgbu-xmb-ui.sh" "/usr/local/bin/sgbu-xmb-desktop.sh"
@@ -196,14 +197,14 @@ pkgs_base() {
             echo "bluez bluez-utils retroarch retroarch-assets-ozone \
                   xorg-server xorg-xinput xorg-xrandr xorg-xset pam unzip zip \
                   antimicrox onboard \
-                  python-evdev gtk3 gcc pkgconf garcon xfce4 \
+                  python-evdev gtk3 libx11 dbus gcc pkgconf \
                   wget curl neovim tmux rfkill"
             ;;
         debian)
             echo "bluez bluez-utils retroarch \
                   xorg xinput x11-xserver-utils libpam0g-dev \
                   antimicrox onboard \
-                  python3-evdev libgtk-3-dev libgarcon-1-0-dev gcc pkg-config xfce4 \
+                  python3-evdev libgtk-3-dev libx11-dev dbus dbus-x11 gcc pkg-config \
                   wget curl unzip zip neovim tmux rfkill antimicrox"
             ;;
         gentoo)
@@ -211,7 +212,7 @@ pkgs_base() {
                   games-emulation/retroarch \
                   x11-base/xorg-server x11-apps/xinput x11-apps/xrandr x11-apps/xset sys-libs/pam \
                   games-util/antimicrox app-accessibility/onboard \
-                  dev-python/evdev x11-libs/gtk+ xfce-base/garcon sys-devel/gcc virtual/pkgconfig xfce-base/xfce4-meta \
+                  dev-python/evdev x11-libs/gtk+ x11-libs/libX11 sys-apps/dbus sys-devel/gcc virtual/pkgconfig \
                   net-misc/wget net-misc/curl app-arch/unzip app-editors/neovim app-misc/tmux \
                   sys-apps/rfkill"
             ;;
@@ -379,11 +380,11 @@ pkg_install_optional "${BASE_PKGS[@]}"
 
 echo -e "${YELLOW}Building the native GTK/X11 XMB shell...${NC}"
 if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
-    pkg-config --exists gtk+-3.0 gio-unix-2.0 garcon-1; then
+    pkg-config --exists gtk+-3.0 gio-unix-2.0; then
     XMB_BUILD=$(mktemp "${TMPDIR:-/tmp}/sgbu-xmb-shell.XXXXXX")
-    if cc -O2 -Wall -Wextra $(pkg-config --cflags gtk+-3.0 gio-unix-2.0 garcon-1) \
+    if cc -O2 -Wall -Wextra $(pkg-config --cflags gtk+-3.0 gio-unix-2.0) \
         "$SCRIPT_DIR/xmb-shell.c" -o "$XMB_BUILD" \
-        $(pkg-config --libs gtk+-3.0 gio-unix-2.0 garcon-1) -lm; then
+        $(pkg-config --libs gtk+-3.0 gio-unix-2.0) -lm; then
         sudo install -m 755 "$XMB_BUILD" "$XMB_SHELL"
         echo -e "${GREEN}Native XMB shell installed to $XMB_SHELL.${NC}"
     else
@@ -393,8 +394,25 @@ if command -v cc >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 &&
     fi
     rm -f "$XMB_BUILD"
 else
-    echo -e "${RED}A C compiler, GTK3 and XFCE Garcon development files are required (SGBU has no terminal fallback).${NC}"
+    echo -e "${RED}A C compiler, GTK3 and X11 development files are required (SXMBU has no terminal fallback).${NC}"
     exit 1
+fi
+
+# SXMBU's own window manager: the XMB session needs no other desktop environment
+echo -e "${YELLOW}Building the SXMBU window manager (sxmbu-wm)...${NC}"
+if pkg-config --exists x11 glib-2.0 && [ -f "$SCRIPT_DIR/wm/sxmbu-wm.c" ]; then
+    WM_BUILD=$(mktemp "${TMPDIR:-/tmp}/sxmbu-wm.XXXXXX")
+    if cc -O2 -Wall -Wextra $(pkg-config --cflags x11 glib-2.0) "$SCRIPT_DIR/wm/sxmbu-wm.c" -o "$WM_BUILD" \
+        $(pkg-config --libs x11 glib-2.0); then
+        sudo install -m 755 "$WM_BUILD" "$SXMBU_WM"
+        echo -e "${GREEN}Window manager installed to $SXMBU_WM.${NC}"
+    else
+        rm -f "$WM_BUILD"
+        echo -e "${RED}The window manager failed to build.${NC}"; exit 1
+    fi
+    rm -f "$WM_BUILD"
+else
+    echo -e "${RED}libX11/GLib development files or wm/sxmbu-wm.c are missing.${NC}"; exit 1
 fi
 
 [ -f "$SCRIPT_DIR/sgbu-friends.py" ] && sudo install -m 755 "$SCRIPT_DIR/sgbu-friends.py" /usr/local/bin/sgbu-friends.py

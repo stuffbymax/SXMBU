@@ -134,10 +134,13 @@ do_install() {
     $SUDO install -m 755 "$b/sgbu-dm" "$BIN/sgbu-dm"
     $SUDO install -m 755 "$b/sgbu-greeter" "$BIN/sgbu-greeter"
     $SUDO install -m 755 "$HERE/sgbu-session" "$BIN/sgbu-session"
+    $SUDO install -m 755 "$HERE/sgbu-switch-session" "$BIN/sgbu-switch-session"
+    $SUDO install -d "$DESTDIR/usr/share/applications"
+    $SUDO install -m 644 "$HERE/sgbu-xmb.desktop" "$DESTDIR/usr/share/applications/sgbu-xmb.desktop"
     rm -rf "$b"
     [ -f "$STATE/login.conf" ] || $SUDO install -m 644 "$HERE/login.conf" "$STATE/login.conf"
     [ -f "$HERE/../sgbu_logo.png" ] && $SUDO install -m 644 "$HERE/../sgbu_logo.png" "$SHARE/logo.png"
-    ok "Installed sgbu-dm, sgbu-greeter, sgbu-session"
+    ok "Installed sgbu-dm, sgbu-greeter, sgbu-session, sgbu-switch-session"
 
     write_pam sgbu "$(pam_stack login)"
     write_pam sgbu-autologin "$(pam_stack autologin)"
@@ -208,8 +211,8 @@ do_uninstall() {
         esac
         id "$GREETER_USER" >/dev/null 2>&1 && $SUDO userdel "$GREETER_USER" 2>/dev/null
     fi
-    $SUDO rm -f "$BIN/sgbu-dm" "$BIN/sgbu-greeter" "$BIN/sgbu-session" "$ETC/init.d/sgbu-login" \
-        "$ETC/pam.d/sgbu" "$ETC/pam.d/sgbu-autologin" "$SHARE/logo.png" "$STATE/previous-dm" "$STATE/previous-target"
+    $SUDO rm -f "$BIN/sgbu-dm" "$BIN/sgbu-greeter" "$BIN/sgbu-session" "$BIN/sgbu-switch-session" "$DESTDIR/usr/share/applications/sgbu-xmb.desktop" "$ETC/init.d/sgbu-login" \
+        "$ETC/pam.d/sgbu" "$ETC/pam.d/sgbu-autologin" "$SYSTEMD_DIR/sgbu-login.service" "$SHARE/logo.png" "$STATE/previous-dm" "$STATE/previous-target"
     for f in sgbu sgbu-autologin; do
         [ -f "$ETC/pam.d/$f.sgbu-backup" ] && $SUDO mv -f "$ETC/pam.d/$f.sgbu-backup" "$ETC/pam.d/$f"
     done

@@ -44,6 +44,7 @@ typedef struct {
 } Conf;
 
 static Conf C;
+static char *conf_path_g;
 static volatile sig_atomic_t stop_flag;
 static pid_t x_pid, greeter_pid, mapper_pid, worker_pid;
 
@@ -275,11 +276,23 @@ static GPtrArray *list_users(void)
 
 static void user_free(gpointer p) { User *u = p; g_free(u->name); g_free(u->disp); g_free(u->home); g_free(u->avatar); g_free(u); }
 
+static gboolean exec_available(const char *ex)
+{
+    char **argv = NULL;
+    gboolean ok = FALSE;
+    if (g_shell_parse_argv(ex, NULL, &argv, NULL) && argv[0]) {
+        if (argv[0][0] == '/') ok = g_file_test(argv[0], G_FILE_TEST_IS_EXECUTABLE);
+        else { char *p = g_find_program_in_path(argv[0]); ok = p != NULL; g_free(p); }
+    }
+    g_strfreev(argv);
+    return ok;
+}
+
 static GPtrArray *list_sessions(void)
 {
     GPtrArray *a = g_ptr_array_new();
     Sess *d = g_new0(Sess, 1);
-    d->key = g_strdup("sgbu"); d->name = g_strdup("SGBU XMB"); d->exec = g_strdup(C.session);
+    d->key = g_strdup("sgbu"); d->name = g_strdup("SXMBU"); d->exec = g_strdup(C.session);
     g_ptr_array_add(a, d);
     GDir *dir = g_dir_open(C.xsessions, 0, NULL);
     const char *n;
@@ -307,7 +320,35 @@ static GPtrArray *list_sessions(void)
         g_free(p);
     }
     if (dir) g_dir_close(dir);
+    /* custom entries for window managers without a .desktop file:  [session-<key>] name= exec= */
+    GKeyFile *ckf = g_key_file_new();
+    if (conf_path_g && g_key_file_load_from_file(ckf, conf_path_g, G_KEY_FILE_NONE, NULL)) {
+        gsize ng = 0;
+        char **groups = g_key_file_get_groups(ckf, &ng);
+        for (gsize i = 0; i < ng; i++) {
+            if (!g_str_has_prefix(groups[i], "session-") || !groups[i][8]) continue;
+            char *nm = g_key_file_get_string(ckf, groups[i], "name", NULL), *ex = g_key_file_get_string(ckf, groups[i], "exec", NULL);
+            gboolean dup = FALSE;
+            for (guint k = 0; k < a->len; k++) if (!strcmp(((Sess *)a->pdata[k])->key, groups[i] + 8)) dup = TRUE;
+            if (nm && ex && !dup && exec_available(ex)) {
+                Sess *se = g_new0(Sess, 1);
+                se->key = g_strdup(groups[i] + 8);
+                se->name = g_strdelimit(nm, "\t\n", ' '); nm = NULL;
+                se->exec = ex; ex = NULL;
+                g_ptr_array_add(a, se);
+            }
+            g_free(nm); g_free(ex);
+        }
+        g_strfreev(groups);
+    }
+    g_key_file_free(ckf);
     return a;
+}
+
+static gboolean session_exists(GPtrArray *a, const char *key)
+{
+    for (guint i = 0; i < a->len; i++) if (!strcmp(((Sess *)a->pdata[i])->key, key)) return TRUE;
+    return FALSE;
 }
 
 static Sess *find_session(GPtrArray *a, const char *key)
@@ -317,6 +358,20 @@ static Sess *find_session(GPtrArray *a, const char *key)
 }
 
 static char *last_user_path(void) { return g_build_filename(C.state_dir, "last-user", NULL); }
+static void save_user_session(const char *user, const char *key)
+{
+    g_mkdir_with_parents(C.state_dir, 0755);
+    char *n = g_strdup_printf("session-%s", user), *p = g_build_filename(C.state_dir, n, NULL);
+    g_file_set_contents(p, key, -1, NULL);
+    g_free(n); g_free(p);
+}
+static char *load_user_session(const char *user)
+{
+    char *n = g_strdup_printf("session-%s", user), *p = g_build_filename(C.state_dir, n, NULL), *c = NULL;
+    if (g_file_get_contents(p, &c, NULL, NULL)) g_strstrip(c);
+    g_free(n); g_free(p);
+    return c;
+}
 static void save_last_user(const char *u)
 {
     g_mkdir_with_parents(C.state_dir, 0755);
@@ -446,6 +501,8 @@ static void worker_main(int ctl, const char *user, const char *cmd, const char *
     rc = pam_open_session(pamh, 0);
     if (rc != PAM_SUCCESS) { dm_log("pam_open_session failed for %s: %s", user, pam_strerror(pamh, rc)); pam_end(pamh, rc); _exit(1); }
 
+    signal(SIGTERM, SIG_IGN);       /* we are the session leader: the session may be killed as a group, we must survive */
+    signal(SIGHUP, SIG_IGN);
     char **penv = pam_getenvlist(pamh);
     const char *xdg_rt = NULL;
     for (int i = 0; penv && penv[i]; i++) if (g_str_has_prefix(penv[i], "XDG_RUNTIME_DIR=")) xdg_rt = penv[i] + 16;
@@ -457,9 +514,13 @@ static void worker_main(int ctl, const char *user, const char *cmd, const char *
     char *xauth = g_strdup_printf("%s/sgbu-xauth", rt);
     if (!g_file_test(rt, G_FILE_TEST_IS_DIR)) { g_free(xauth); xauth = g_build_filename(pw->pw_dir, ".Xauthority", NULL); }
     copy_xauth(xauth, pw->pw_uid, pw->pw_gid);
+    char *req = g_build_filename(rt, "sgbu-next-session", NULL);
+    unlink(req);                    /* drop any stale request */
 
     pid_t sp = fork();
     if (sp == 0) {
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
         if (initgroups(user, pw->pw_gid) || setgid(pw->pw_gid) || setuid(pw->pw_uid)) _exit(1);
         if (chdir(pw->pw_dir)) { if (chdir("/")) {} }
         clearenv();
@@ -486,6 +547,32 @@ static void worker_main(int ctl, const char *user, const char *cmd, const char *
     }
     int st = 0;
     while (waitpid(sp, &st, 0) < 0 && errno == EINTR) {}
+    /* Did the user ask to switch to another desktop? (written to their runtime dir by the XMB or
+     * sgbu-switch-session). Read as root but only accept a small regular file they own. */
+    {
+        int rfd = open(req, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (rfd >= 0) {
+            struct stat st;
+            char buf[96] = { 0 };
+            if (fstat(rfd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == pw->pw_uid && st.st_size > 0 && st.st_size < 64) {
+                ssize_t n = read(rfd, buf, sizeof buf - 1);
+                if (n > 0) {
+                    g_strstrip(buf);
+                    gboolean okk = *buf != 0;
+                    for (char *c = buf; *c; c++) if (!g_ascii_isalnum(*c) && *c != '.' && *c != '_' && *c != '-') okk = FALSE;
+                    if (okk) {
+                        char *np = g_build_filename(C.auth_dir, "next-session", NULL);
+                        char *body = g_strdup_printf("%s\n%s\n", user, buf);
+                        g_file_set_contents(np, body, -1, NULL);
+                        chmod(np, 0600);
+                        g_free(np); g_free(body);
+                    }
+                }
+            }
+            close(rfd);
+            unlink(req);
+        }
+    }
     /* the session leader exited: ask anything left in its process group to leave too */
     signal(SIGTERM, SIG_IGN);
     signal(SIGHUP, SIG_IGN);
@@ -495,6 +582,7 @@ static void worker_main(int ctl, const char *user, const char *cmd, const char *
     pam_setcred(pamh, PAM_DELETE_CRED);
     pam_end(pamh, PAM_SUCCESS);
     unlink(xauth);
+    g_free(req);
     _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
 }
 
@@ -557,6 +645,11 @@ static void send_init(int fd, GPtrArray *users, GPtrArray *sess)
         Sess *s = sess->pdata[i];
         send_line(fd, "SESSION %s\t%s\n", s->key, s->name);
     }
+    for (guint i = 0; i < users->len; i++) {
+        char *k = load_user_session(((User *)users->pdata[i])->name);
+        if (k && *k && session_exists(sess, k)) send_line(fd, "USERSESSION %s\t%s\n", ((User *)users->pdata[i])->name, k);
+        g_free(k);
+    }
     char *lp = last_user_path(), *last = NULL;
     if (g_file_get_contents(lp, &last, NULL, NULL)) { g_strstrip(last); send_line(fd, "LAST %s\n", last); g_free(last); }
     g_free(lp);
@@ -615,12 +708,45 @@ static gboolean worker_begin(GPtrArray *sess, const char *user, const char *key,
     return FALSE;
 }
 
-static gboolean start_session(Auth *a, const char *user)
+static gboolean start_session(Auth *a, const char *user, const char *key)
 {
     if (write(a->ctl, "G", 1) != 1) { close(a->ctl); return FALSE; }
     close(a->ctl);
     save_last_user(user);
+    save_user_session(user, key);
     return TRUE;
+}
+
+/* A finished session may have left a switch request (see worker_main). Only root writes this file. */
+static gboolean take_next_session(char **user, char **key)
+{
+    char *np = g_build_filename(C.auth_dir, "next-session", NULL), *txt = NULL;
+    struct stat st;
+    gboolean ok = FALSE;
+    if (lstat(np, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && g_file_get_contents(np, &txt, NULL, NULL)) {
+        char **l = g_strsplit(txt, "\n", 3);
+        if (l[0] && l[1] && *l[0] && *l[1]) { *user = g_strdup(l[0]); *key = g_strdup(l[1]); ok = TRUE; }
+        g_strfreev(l);
+    }
+    unlink(np);
+    g_free(np); g_free(txt);
+    return ok;
+}
+
+/* Start `key` for an already authenticated user without a password prompt (autologin PAM stack). */
+static CycleResult direct_login(const char *user, const char *key)
+{
+    GPtrArray *sess = list_sessions();
+    CycleResult res = CYC_GREETER_ENDED;
+    struct passwd *pw = getpwnam(user);
+    Auth a;
+    if (pw && (int)pw->pw_uid >= C.min_uid && session_exists(sess, key)) {
+        if (worker_begin(sess, user, key, "", TRUE, -1, &a) && start_session(&a, user, key)) { wait_session(); res = CYC_SESSION; }
+        else dm_log("session switch for %s failed: %s", user, a.msg);
+    } else
+        dm_log("ignoring session switch request (%s -> %s)", user, key);
+    g_ptr_array_free(sess, TRUE);
+    return res;
 }
 
 static CycleResult login_cycle(gboolean allow_auto)
@@ -632,7 +758,7 @@ static CycleResult login_cycle(gboolean allow_auto)
     GString *rx = g_string_new(NULL);
 
     if (allow_auto && *C.autologin) {
-        if (worker_begin(sess, C.autologin, "sgbu", "", TRUE, -1, &a) && start_session(&a, C.autologin)) {
+        if (worker_begin(sess, C.autologin, "sgbu", "", TRUE, -1, &a) && start_session(&a, C.autologin, "sgbu")) {
             wait_session();
             res = CYC_SESSION;
             goto out;
@@ -690,7 +816,7 @@ static CycleResult login_cycle(gboolean allow_auto)
                     send_line(sp[0], "OK\n");
                     kill_wait(&greeter_pid, SIGTERM);
                     kill_wait(&mapper_pid, SIGTERM);
-                    if (start_session(&a, user)) { wait_session(); res = CYC_SESSION; }
+                    if (start_session(&a, user, find_session(sess, key)->key)) { wait_session(); res = CYC_SESSION; }
                     g_free(line);
                     goto out;
                 } else
@@ -728,6 +854,7 @@ int main(int argc, char **argv)
     struct sigaction su = { .sa_handler = on_usr1 };
     sigaction(SIGUSR1, &su, NULL);
     signal(SIGPIPE, SIG_IGN);
+    conf_path_g = g_strdup(conf);
     load_conf(conf);
 
     gboolean first = TRUE;
@@ -742,6 +869,15 @@ int main(int argc, char **argv)
         time_t t0 = time(NULL);
         CycleResult r = login_cycle(first);
         first = FALSE;
+        /* switch desktop without logging in again */
+        for (int hops = 0; r == CYC_SESSION && hops < 8 && !stop_flag; hops++) {
+            char *nu = NULL, *nk = NULL;
+            if (!take_next_session(&nu, &nk)) break;
+            stop_x();
+            if (!start_x()) { g_free(nu); g_free(nk); r = CYC_X_DIED; break; }
+            r = direct_login(nu, nk);
+            g_free(nu); g_free(nk);
+        }
         stop_x();
         if (C.once) break;
         quick = (time(NULL) - t0 < 5) ? quick + 1 : 0;

@@ -1,0 +1,30 @@
+#!/bin/sh
+# sgbu-switch-session <session>   - leave the current desktop and start another one, without a password.
+# <session> is the name of a file in /usr/share/xsessions (without .desktop), a [session-<name>]
+# entry from /etc/sgbu/login.conf, or "sgbu" for the console XMB interface.
+key="$1"
+if [ -z "$key" ]; then
+    echo "usage: sgbu-switch-session <session>   (e.g. sgbu, xfce, openbox)" >&2
+    exit 2
+fi
+case "$key" in *[!A-Za-z0-9._-]*) echo "invalid session name: $key" >&2; exit 2 ;; esac
+rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+[ -d "$rt" ] || { echo "no runtime directory ($rt); are you in a session started by sgbu-dm?" >&2; exit 1; }
+printf '%s\n' "$key" > "$rt/sgbu-next-session" || exit 1
+
+# ask the desktop we are in to log out politely
+try() { command -v "$1" >/dev/null 2>&1 && { "$@" >/dev/null 2>&1 & return 0; }; return 1; }
+try xfce4-session-logout --logout ||
+try gnome-session-quit --logout --no-prompt ||
+try qdbus6 org.kde.Shutdown /Shutdown logout ||
+try qdbus org.kde.ksmserver /KSMServer logout 0 0 0 ||
+try openbox --exit ||
+try i3-msg exit ||
+try bspc quit ||
+try swaymsg exit || true
+
+# fallback: if the session is still running a few seconds later, end its whole process group
+sleep 5
+pgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+[ -n "$pgid" ] && [ "$pgid" != "$$" ] && kill -TERM -- "-$pgid" 2>/dev/null
+exit 0

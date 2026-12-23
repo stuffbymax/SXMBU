@@ -1,5 +1,5 @@
 /*
- * sgbu-greeter - PS3 style "select a user" login screen for SGBU (GTK3 + Cairo).
+ * sgbu-greeter - PS3 style "select a user" login screen for SXMBU (GTK3 + Cairo).
  *
  * It never touches PAM or passwords on disk: it only talks to sgbu-dm over the
  * inherited socket (fd in $SGBU_FD) and runs as an unprivileged user.
@@ -22,7 +22,7 @@ typedef struct { char *name, *disp; GdkPixbuf *pix; } User;
 typedef struct { char *key, *name; } Sess;
 typedef enum { ST_USERS, ST_PASS, ST_BUSY, ST_LAUNCH } State;
 typedef struct { char *label; int id; } OItem;
-enum { O_SESSION, O_REBOOT, O_POWEROFF, O_SUSPEND, O_CANCEL, O_YES, O_NO };
+enum { O_SESSION, O_REBOOT, O_POWEROFF, O_SUSPEND, O_CANCEL, O_YES, O_NO, O_SESS0 = 100 };
 
 static struct {
     GtkWidget *win, *area;
@@ -33,6 +33,7 @@ static struct {
     int sel, sess_i;
     double pos, pass_a, launch_a, shake, ov_a;
     char *last;
+    GHashTable *user_sess;   /* user name -> last session key */
     gboolean can_off, can_reboot, can_suspend;
     State st;
     GString *pw;
@@ -111,6 +112,10 @@ static void parse_rx(void)
         } else if (g_str_has_prefix(line, "SESSION ")) {
             char **f = g_strsplit(line + 8, "\t", 2);
             if (f[0] && f[1]) { Sess *s = g_new0(Sess, 1); s->key = g_strdup(f[0]); s->name = g_strdup(f[1]); g_ptr_array_add(G.sess, s); }
+            g_strfreev(f);
+        } else if (g_str_has_prefix(line, "USERSESSION ")) {
+            char **f = g_strsplit(line + 12, "\t", 2);
+            if (f[0] && f[1]) g_hash_table_replace(G.user_sess, g_strdup(f[0]), g_strdup(f[1]));
             g_strfreev(f);
         } else if (g_str_has_prefix(line, "LAST ")) {
             g_free(G.last); G.last = g_strdup(line + 5);
@@ -207,7 +212,7 @@ static void ov_open_main(void)
 {
     if (G.ov) g_ptr_array_free(G.ov, TRUE);
     G.ov = g_ptr_array_new_with_free_func(ov_free);
-    char *s = g_strdup_printf("Session: %s", ((Sess *)G.sess->pdata[G.sess_i])->name);
+    char *s = g_strdup_printf("Desktop / Session: %s", ((Sess *)G.sess->pdata[G.sess_i])->name);
     ov_add(s, O_SESSION);
     g_free(s);
     if (G.can_reboot) ov_add("Restart System", O_REBOOT);
@@ -232,10 +237,19 @@ static void ov_activate(void)
 {
     OItem *o = G.ov->pdata[G.ov_sel];
     switch (o->id) {
-    case O_SESSION:
-        G.sess_i = (G.sess_i + 1) % G.sess->len;
-        { int keep = G.ov_sel; ov_open_main(); G.ov_sel = keep; }
+    case O_SESSION: {                       /* open the list of desktops / window managers */
+        g_ptr_array_free(G.ov, TRUE);
+        G.ov = g_ptr_array_new_with_free_func(ov_free);
+        for (guint i = 0; i < G.sess->len; i++) {
+            Sess *se = G.sess->pdata[i];
+            char *l = g_strdup_printf("%s%s", (int)i == G.sess_i ? "\xE2\x97\x8F  " : "    ", se->name);
+            ov_add(l, O_SESS0 + i);
+            g_free(l);
+        }
+        G.ov_sel = G.sess_i;
+        G.ov_pending = -1;
         return;
+    }
     case O_REBOOT: case O_POWEROFF: case O_SUSPEND: {
         int id = o->id;
         char *q = g_strdup_printf("%s?", o->label);
@@ -249,7 +263,13 @@ static void ov_activate(void)
         return;
     }
     case O_YES: { int id = G.ov_pending; ov_close(); do_power(id); return; }
-    default: ov_close();
+    default:
+        if (o->id >= O_SESS0 && o->id - O_SESS0 < (int)G.sess->len) {
+            G.sess_i = o->id - O_SESS0;
+            ov_open_main();
+            return;
+        }
+        ov_close();
     }
 }
 
@@ -344,7 +364,8 @@ static void render(cairo_t *cr, int w, int h)
         gdk_cairo_set_source_pixbuf(cr, G.logo, 0, 0);
         cairo_paint_with_alpha(cr, 0.9);
         cairo_restore(cr);
-    }
+    } else
+        text(cr, "SXMBU", 70 * s, 82 * s, 40 * s, 0.95, 0, 0);
     xmb_draw_clock_panel(cr, w, h, "", TRUE);
 
     double list_a = 1 - G.pass_a;
@@ -453,7 +474,7 @@ static void render(cairo_t *cr, int w, int h)
     }
 
     /* footer */
-    const char *hint = G.st == ST_USERS ? "Cross Log in    Triangle Options    Start Power" : "Cross Select    Circle Back    Square Delete";
+    const char *hint = G.st == ST_USERS ? "Cross Log in    Triangle Desktop / Options    Start Power" : "Cross Select    Circle Back    Square Delete";
     text(cr, hint, 70 * s, h - 44 * s, 17 * s, 0.55, 0, 0);
 
     if (G.launch_a > 0.01) {
@@ -498,6 +519,14 @@ static gboolean on_tick(GtkWidget *wd, GdkFrameClock *fc, gpointer d)
 
 /* ----------------------------------------------------------------- input */
 
+static void apply_user_session(void)
+{
+    if (!G.users->len || !G.user_sess) return;
+    const char *k = g_hash_table_lookup(G.user_sess, ((User *)G.users->pdata[G.sel])->name);
+    if (!k) return;
+    for (guint i = 0; i < G.sess->len; i++) if (!strcmp(((Sess *)G.sess->pdata[i])->key, k)) G.sess_i = i;
+}
+
 static void start_login(void)
 {
     if (!G.users->len) return;
@@ -528,8 +557,8 @@ static gboolean handle_key(guint key)
 
     if (G.st == ST_USERS) {
         switch (key) {
-        case GDK_KEY_Left: if (G.sel > 0) G.sel--; break;
-        case GDK_KEY_Right: if (G.sel < (int)G.users->len - 1) G.sel++; break;
+        case GDK_KEY_Left: if (G.sel > 0) { G.sel--; apply_user_session(); } break;
+        case GDK_KEY_Right: if (G.sel < (int)G.users->len - 1) { G.sel++; apply_user_session(); } break;
         case GDK_KEY_Return: case GDK_KEY_KP_Enter: start_login(); break;
         case GDK_KEY_space: case GDK_KEY_F5: ov_open_main(); break;
         default: return FALSE;
@@ -613,9 +642,8 @@ static void load_config(void)
     G.fps = g_key_file_has_key(kf, "greeter", "fps", NULL) ? CLAMP(g_key_file_get_integer(kf, "greeter", "fps", NULL), 10, 60) : 30;
     char *bg = g_key_file_get_string(kf, "greeter", "background", NULL);
     if (bg && *bg) G.bg = gdk_pixbuf_new_from_file(bg, NULL);
-    char *logo = g_key_file_get_string(kf, "greeter", "logo", NULL);
-    if (!logo) logo = g_strdup("/usr/share/sgbu/logo.png");
-    G.logo = gdk_pixbuf_new_from_file(logo, NULL);
+    char *logo = g_key_file_get_string(kf, "greeter", "logo", NULL);   /* optional image; default is a text wordmark */
+    if (logo && *logo) G.logo = gdk_pixbuf_new_from_file(logo, NULL);
     g_free(bg); g_free(logo);
     g_key_file_free(kf);
 }
@@ -630,7 +658,7 @@ static void add_preview_data(void)
         g_ptr_array_add(G.users, u);
     }
     Sess *a = g_new0(Sess, 1), *b = g_new0(Sess, 1);
-    a->key = g_strdup("sgbu"); a->name = g_strdup("SGBU XMB");
+    a->key = g_strdup("sgbu"); a->name = g_strdup("SXMBU");
     b->key = g_strdup("xfce"); b->name = g_strdup("Xfce Desktop");
     g_ptr_array_add(G.sess, a); g_ptr_array_add(G.sess, b);
     G.can_off = G.can_reboot = G.can_suspend = TRUE;
@@ -642,6 +670,7 @@ int main(int argc, char **argv)
     G.users = g_ptr_array_new_with_free_func(user_free);
     G.sess = g_ptr_array_new_with_free_func(sess_free);
     G.rx = g_string_new(NULL);
+    G.user_sess = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     G.pw = g_string_new(NULL);
     G.fd = -1;
     gboolean windowed = FALSE;
@@ -666,12 +695,13 @@ int main(int argc, char **argv)
             parse_rx();
         }
     }
-    if (!G.sess->len) { Sess *a = g_new0(Sess, 1); a->key = g_strdup("sgbu"); a->name = g_strdup("SGBU XMB"); g_ptr_array_add(G.sess, a); }
+    if (!G.sess->len) { Sess *a = g_new0(Sess, 1); a->key = g_strdup("sgbu"); a->name = g_strdup("SXMBU"); g_ptr_array_add(G.sess, a); }
     if (G.last) for (guint i = 0; i < G.users->len; i++) if (!strcmp(((User *)G.users->pdata[i])->name, G.last)) G.sel = i;
     G.pos = G.sel;
+    apply_user_session();
 
     G.win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(G.win), "SGBU Login");
+    gtk_window_set_title(GTK_WINDOW(G.win), "SXMBU Login");
     gtk_window_set_decorated(GTK_WINDOW(G.win), FALSE);
     GdkRectangle geo = { 0, 0, 1280, 720 };
     if (windowed) gtk_window_set_default_size(GTK_WINDOW(G.win), 1280, 720);

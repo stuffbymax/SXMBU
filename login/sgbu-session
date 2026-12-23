@@ -1,8 +1,11 @@
 #!/bin/sh
-# SGBU session - started by sgbu-dm as the logged-in user, inside the X server
-# the login manager owns. When the XMB shell exits (Log Out) the session ends
-# and the login screen returns.
+# SXMBU session - started by sgbu-dm as the logged-in user, inside the X server it owns.
+#
+#   sxmbu-wm (our own window manager)  ->  gamepad mapper  ->  XMB shell
+#
+# No other desktop environment is needed. When the XMB exits (Log Out / Switch User) the session ends.
 XMB_SHELL="${SGBU_XMB_SHELL:-/usr/local/bin/sgbu-xmb-shell}"
+WM="${SXMBU_WM:-/usr/local/bin/sxmbu-wm}"
 MAPPER="${SGBU_MAPPER:-/usr/local/bin/gamepad_to_keys.py}"
 
 if [ ! -x "$XMB_SHELL" ]; then
@@ -10,32 +13,52 @@ if [ ! -x "$XMB_SHELL" ]; then
     exit 1
 fi
 
+export XDG_CURRENT_DESKTOP=SXMBU XDG_SESSION_DESKTOP=sxmbu GDK_BACKEND=x11
+
+# A D-Bus session bus: logind provides one, otherwise start our own and exit with it.
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -n "$XDG_RUNTIME_DIR" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -z "$SXMBU_DBUS_STARTED" ]; then
+    export SXMBU_DBUS_STARTED=1
+    if command -v dbus-run-session >/dev/null 2>&1; then
+        exec dbus-run-session -- "$0" "$@"
+    elif command -v dbus-launch >/dev/null 2>&1; then
+        exec dbus-launch --exit-with-session "$0" "$@"
+    fi
+fi
+
 command -v xset >/dev/null 2>&1 && { xset s off; xset -dpms; }
 
-# Gamepad -> keyboard bridge (needs /dev/uinput access, set up by the installer)
+# --- window manager: ours first; any other WM only as a fallback if ours is missing
+wm_pid=
+if [ -x "$WM" ]; then
+    ready="${XDG_RUNTIME_DIR:-/tmp}/sxmbu-wm.$$.ready"
+    rm -f "$ready"
+    SXMBU_WM_READY="$ready" "$WM" >/dev/null 2>&1 &
+    wm_pid=$!
+    i=0
+    while [ ! -e "$ready" ] && [ "$i" -lt 50 ] && kill -0 "$wm_pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+    rm -f "$ready"
+else
+    echo "sgbu-session: $WM not found, trying another window manager" >&2
+    for cand in openbox-session openbox icewm-session fluxbox startxfce4; do
+        if command -v "$cand" >/dev/null 2>&1; then "$cand" >/dev/null 2>&1 & wm_pid=$!; sleep 1; break; fi
+    done
+fi
+
+# --- gamepad -> keyboard bridge (needs /dev/uinput access, set up by the installer)
 mapper_pid=
 if [ -x "$MAPPER" ]; then
     "$MAPPER" >/dev/null 2>&1 &
     mapper_pid=$!
 fi
 
-# Window manager / desktop services so launched apps (Steam, RetroArch, ...) behave
-wm_pid=
-if command -v startxfce4 >/dev/null 2>&1; then
-    startxfce4 >/dev/null 2>&1 &
-    wm_pid=$!
-elif command -v openbox-session >/dev/null 2>&1; then
-    openbox-session >/dev/null 2>&1 &
-    wm_pid=$!
-fi
-sleep 1
-
-GDK_BACKEND=x11 "$XMB_SHELL"
+"$XMB_SHELL"
 rc=$?
 
 [ -n "$mapper_pid" ] && kill "$mapper_pid" 2>/dev/null
 if [ -n "$wm_pid" ]; then
-    command -v xfce4-session-logout >/dev/null 2>&1 && xfce4-session-logout --logout >/dev/null 2>&1
     kill "$wm_pid" 2>/dev/null
     wait "$wm_pid" 2>/dev/null
 fi

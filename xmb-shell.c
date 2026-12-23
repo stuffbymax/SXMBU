@@ -1,5 +1,5 @@
 /*
- * SGBU XMB shell - a PlayStation 3 style XrossMediaBar for Linux/X11.
+ * SXMBU (Simple XMB Utility) - XMB shell: a PlayStation 3 style XrossMediaBar for Linux/X11.
  *
  * Custom drawn with Cairo/Pango inside one GtkDrawingArea:
  *   - flowing wave background, particles, monthly colours, custom backgrounds
@@ -13,7 +13,7 @@
  */
 #include <gtk/gtk.h>
 #include <gio/gdesktopappinfo.h>
-#include <garcon/garcon.h>
+#include <gio/gio.h>
 #include <pango/pangocairo.h>
 #include <locale.h>
 #include <math.h>
@@ -575,7 +575,7 @@ static void do_command(Shell *sh, Item *it)
     g_hash_table_remove_all(sh->cache);   /* system state may have changed */
 }
 
-/* ------------------------------------------------ garcon application loading */
+/* ------------------------------------------- application list (GIO, no desktop environment) */
 
 static void app_entry_free(gpointer data)
 {
@@ -599,67 +599,59 @@ static Category *category_new(const char *name, const char *icon)
     c->apps = g_ptr_array_new();
     return c;
 }
-static AppEntry *entry_from_menu_item(GarconMenuItem *item)
+
+static char *icon_name_for(GAppInfo *ai)
 {
-    GFile *file = garcon_menu_item_get_file(item);
-    char *path = file ? g_file_get_path(file) : NULL;
-    GDesktopAppInfo *info = path ? g_desktop_app_info_new_from_filename(path) : NULL;
-    g_free(path);
-    if (!info) return NULL;
-    AppEntry *e = g_new0(AppEntry, 1);
-    e->info = info;
-    e->name = g_strdup(g_app_info_get_display_name(G_APP_INFO(info)));
-    e->icon = g_strdup(garcon_menu_item_get_icon_name(item));
-    if (!e->icon || !*e->icon) { g_free(e->icon); e->icon = g_strdup("application-x-executable"); }
-    return e;
-}
-static void collect_menu_items(Shell *sh, GarconMenu *menu, Category *cat, GHashTable *by_id)
-{
-    for (GList *l = garcon_menu_get_items(menu); l; l = l->next) {
-        GarconMenuItem *item = GARCON_MENU_ITEM(l->data);
-        const char *id = garcon_menu_item_get_desktop_id(item);
-        if (!id || !garcon_menu_element_get_visible(GARCON_MENU_ELEMENT(item)) ||
-            garcon_menu_item_get_no_display(item))
-            continue;
-        AppEntry *e = g_hash_table_lookup(by_id, id);
-        if (!e) {
-            e = entry_from_menu_item(item);
-            if (!e) continue;
-            g_hash_table_insert(by_id, g_strdup(id), e);
-            g_ptr_array_add(sh->apps, e);
-            g_ptr_array_add(((Category *)g_ptr_array_index(sh->appcats, 0))->apps, e);
-        }
-        if (cat && !g_ptr_array_find(cat->apps, e, NULL)) g_ptr_array_add(cat->apps, e);
+    GIcon *ic = g_app_info_get_icon(ai);
+    if (ic && G_IS_THEMED_ICON(ic)) {
+        const char * const *n = g_themed_icon_get_names(G_THEMED_ICON(ic));
+        if (n && n[0]) return g_strdup(n[0]);
+    } else if (ic && G_IS_FILE_ICON(ic)) {
+        char *p = g_file_get_path(g_file_icon_get_file(G_FILE_ICON(ic)));
+        if (p) return p;
     }
-    for (GList *l = garcon_menu_get_menus(menu); l; l = l->next)
-        collect_menu_items(sh, GARCON_MENU(l->data), cat, by_id);
+    return g_strdup("application-x-executable");
 }
+
+/* Standard freedesktop.org main categories -> menu names (the order is the menu order). */
+static const struct { const char *key, *name, *icon; } MAIN_CATS[] = {
+    { "Game", "Games", "applications-games" }, { "AudioVideo", "Audio and Video", "applications-multimedia" },
+    { "Network", "Internet", "applications-internet" }, { "Graphics", "Graphics", "applications-graphics" },
+    { "Office", "Office", "applications-office" }, { "Development", "Development", "applications-development" },
+    { "Education", "Education", "applications-science" }, { "Settings", "Settings", "preferences-desktop" },
+    { "System", "System", "applications-system" }, { "Utility", "Accessories", "applications-utilities" }, { NULL, NULL, NULL } };
+
 static gboolean load_applications_menu(Shell *sh)
 {
-    GError *err = NULL;
-    GarconMenu *menu = garcon_menu_new_applications();
-    if (!garcon_menu_load(menu, NULL, &err)) {
-        g_warning("Could not load the XFCE applications menu: %s", err->message);
-        g_clear_error(&err);
-        g_object_unref(menu);
-        return FALSE;
-    }
     g_ptr_array_add(sh->appcats, category_new("All Applications", "applications-other"));
-    GHashTable *by_id = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    for (GList *l = garcon_menu_get_menus(menu); l; l = l->next) {
-        GarconMenu *sub = GARCON_MENU(l->data);
-        GarconMenuDirectory *dir = garcon_menu_get_directory(sub);
-        const char *name = dir ? garcon_menu_directory_get_name(dir) : "Applications";
-        const char *icon = dir ? garcon_menu_directory_get_icon_name(dir) : NULL;
-        Category *c = category_new(name ? name : "Applications", icon);
-        g_ptr_array_add(sh->appcats, c);
-        collect_menu_items(sh, sub, c, by_id);
+    for (int i = 0; MAIN_CATS[i].key; i++) g_ptr_array_add(sh->appcats, category_new(MAIN_CATS[i].name, MAIN_CATS[i].icon));
+
+    GList *all = g_app_info_get_all();
+    for (GList *l = all; l; l = l->next) {
+        GAppInfo *ai = l->data;
+        if (!G_IS_DESKTOP_APP_INFO(ai) || !g_app_info_should_show(ai)) continue;
+        const char *id = g_app_info_get_id(ai);
+        if (id && !strcmp(id, "sgbu-xmb.desktop")) continue;              /* the "switch to SXMBU" launcher is pointless here */
+        AppEntry *e = g_new0(AppEntry, 1);
+        e->info = G_DESKTOP_APP_INFO(g_object_ref(ai));
+        e->name = g_strdup(g_app_info_get_display_name(ai));
+        e->icon = icon_name_for(ai);
+        g_ptr_array_add(sh->apps, e);
+        g_ptr_array_add(((Category *)g_ptr_array_index(sh->appcats, 0))->apps, e);
+        const char *cats = g_desktop_app_info_get_categories(e->info);
+        char **cv = g_strsplit(cats ? cats : "", ";", -1);
+        for (int i = 0; MAIN_CATS[i].key; i++)
+            for (int k = 0; cv[k]; k++)
+                if (!strcmp(cv[k], MAIN_CATS[i].key)) {
+                    g_ptr_array_add(((Category *)g_ptr_array_index(sh->appcats, i + 1))->apps, e);
+                    break;
+                }
+        g_strfreev(cv);
     }
+    g_list_free_full(all, g_object_unref);
     g_ptr_array_sort(sh->apps, compare_apps);
     for (guint i = 0; i < sh->appcats->len; i++)
         g_ptr_array_sort(((Category *)g_ptr_array_index(sh->appcats, i))->apps, compare_apps);
-    g_hash_table_unref(by_id);
-    g_object_unref(menu);
     return TRUE;
 }
 
@@ -1257,7 +1249,7 @@ static Menu *build_system(Shell *sh, Item *it)
         "for t in steam retroarch python3 xrandr nmcli bluetoothctl; do command -v $t >/dev/null && echo \"OK  $t\" || echo \"--  $t (missing)\"; done; "
         "pgrep -f gamepad_to_keys.py >/dev/null && echo 'OK  gamepad mapper running' || echo '--  gamepad mapper not running'; "
         "[ -w /dev/uinput ] && echo 'OK  /dev/uinput writable' || echo '--  /dev/uinput not writable'");
-    m_cmd(m, "Open Terminal", "utilities-terminal", "", "xfce4-terminal\nx-terminal-emulator\nxterm\nkitty\nalacritty", F_WAIT);
+    m_cmd(m, "Open Terminal", "utilities-terminal", "", "x-terminal-emulator\nxterm\nkitty\nalacritty\nfoot\nxfce4-terminal\ngnome-terminal", F_WAIT);
     return m;
 }
 static Menu *build_displays(Shell *sh, Item *it)
@@ -1276,7 +1268,7 @@ static Menu *build_security(Shell *sh, Item *it)
     m_cmd(m, "Lock Screen", "system-lock-screen", "", "loginctl lock-session\nxdg-screensaver lock\nxflock4", F_QUIET);
     m_info(m, "Active Sessions", "system-users", "", "loginctl list-sessions --no-legend 2>/dev/null || who");
     m_cmd(m, "Change Password", "dialog-password", "Opens a terminal running passwd",
-        "xfce4-terminal -e passwd\nx-terminal-emulator -e passwd\nxterm -e passwd", F_WAIT);
+        "x-terminal-emulator -e passwd\nxterm -e passwd\nxfce4-terminal -e passwd", F_WAIT);
     return m;
 }
 static Menu *build_network_settings(Shell *sh, Item *it)
@@ -1388,6 +1380,86 @@ static void func_goto_integration(Shell *sh, Item *it)
 
 /* ------------------------------------------------------------- categories */
 
+/* ---- desktop / window manager sessions: the login manager restarts X with the chosen one,
+ * without asking for the password again (same user). See sgbu-dm.c worker_main. */
+typedef struct { char *key, *name; } DeskSess;
+static void desk_free(gpointer p) { DeskSess *d = p; g_free(d->key); g_free(d->name); g_free(d); }
+static int cmp_desk(gconstpointer a, gconstpointer b) { return g_utf8_collate((*(DeskSess **)a)->name, (*(DeskSess **)b)->name); }
+
+static void func_switch_session(Shell *sh, Item *it)
+{
+    char *p = g_build_filename(g_get_user_runtime_dir(), "sgbu-next-session", NULL);
+    GError *err = NULL;
+    if (!g_file_set_contents(p, it->barg, -1, &err)) {
+        toast(sh, "Could not request the session switch: %s", err->message);
+        g_clear_error(&err);
+    } else {
+        chmod(p, 0600);
+        g_application_quit(sh->app);     /* the session ends; the login manager starts the chosen one */
+    }
+    g_free(p);
+}
+
+static Menu *build_desktop_sessions(Shell *sh, Item *it)
+{
+    (void)sh;
+    Menu *m = menu_new(it->label);
+    GPtrArray *list = g_ptr_array_new_with_free_func(desk_free);
+    const char *dir = g_getenv("SGBU_XSESSIONS_DIR") ? g_getenv("SGBU_XSESSIONS_DIR") : "/usr/share/xsessions";
+    GDir *d = g_dir_open(dir, 0, NULL);
+    const char *n;
+    while (d && (n = g_dir_read_name(d))) {
+        if (!g_str_has_suffix(n, ".desktop")) continue;
+        char *key = g_strndup(n, strlen(n) - 8), *path = g_build_filename(dir, n, NULL);
+        GKeyFile *kf = g_key_file_new();
+        if (strcmp(key, "sgbu") && g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL) &&
+            !g_key_file_get_boolean(kf, "Desktop Entry", "NoDisplay", NULL) && !g_key_file_get_boolean(kf, "Desktop Entry", "Hidden", NULL)) {
+            char *nm = g_key_file_get_locale_string(kf, "Desktop Entry", "Name", NULL, NULL);
+            char *try = g_key_file_get_string(kf, "Desktop Entry", "TryExec", NULL);
+            char *tp = try ? g_find_program_in_path(try) : NULL;
+            if (nm && (!try || tp)) {
+                DeskSess *ds = g_new0(DeskSess, 1);
+                ds->key = key; key = NULL; ds->name = nm; nm = NULL;
+                g_ptr_array_add(list, ds);
+            }
+            g_free(nm); g_free(try); g_free(tp);
+        }
+        g_key_file_free(kf); g_free(key); g_free(path);
+    }
+    if (d) g_dir_close(d);
+    /* custom [session-<key>] entries from login.conf (window managers without a .desktop file) */
+    const char *cp = g_getenv("SGBU_LOGIN_CONF") ? g_getenv("SGBU_LOGIN_CONF") : "/etc/sgbu/login.conf";
+    GKeyFile *ckf = g_key_file_new();
+    if (g_key_file_load_from_file(ckf, cp, G_KEY_FILE_NONE, NULL)) {
+        gsize ng = 0;
+        char **groups = g_key_file_get_groups(ckf, &ng);
+        for (gsize i = 0; i < ng; i++) {
+            if (!g_str_has_prefix(groups[i], "session-") || !groups[i][8] || !strcmp(groups[i] + 8, "sgbu")) continue;
+            char *nm = g_key_file_get_string(ckf, groups[i], "name", NULL), *ex = g_key_file_get_string(ckf, groups[i], "exec", NULL), *pc = ex ? pick_cmd(ex) : NULL;
+            gboolean dup = FALSE;
+            for (guint k = 0; k < list->len; k++) if (!strcmp(((DeskSess *)list->pdata[k])->key, groups[i] + 8)) dup = TRUE;
+            if (nm && pc && !dup) {
+                DeskSess *ds = g_new0(DeskSess, 1);
+                ds->key = g_strdup(groups[i] + 8); ds->name = nm; nm = NULL;
+                g_ptr_array_add(list, ds);
+            }
+            g_free(nm); g_free(ex); g_free(pc);
+        }
+        g_strfreev(groups);
+    }
+    g_key_file_free(ckf);
+    g_ptr_array_sort(list, cmp_desk);
+    for (guint i = 0; i < list->len; i++) {
+        DeskSess *ds = list->pdata[i];
+        m_func(m, ds->name, "preferences-desktop", "Log out and start this desktop - no password needed", func_switch_session, ds->key);
+    }
+    if (!list->len)
+        m_note(m, "No other desktop sessions found", "dialog-information",
+            "Install another desktop or window manager, or add a [session-name] entry to /etc/sgbu/login.conf");
+    g_ptr_array_unref(list);
+    return m;
+}
+
 static Menu *build_users_root(Shell *sh)
 {
     (void)sh;
@@ -1398,6 +1470,7 @@ static Menu *build_users_root(Shell *sh)
     g_free(l); g_free(d);
     m_cmd(m, "User Management", "system-users", "Opens the desktop's account settings",
         "gnome-control-center user-accounts\nusers-admin\nsystemsettings kcm_users\nxfce4-settings-manager", 0);
+    m_sub(m, "Desktop Sessions", "preferences-desktop", "Switch to another desktop or window manager", build_desktop_sessions, NULL);
     add_item(m, "Switch User", "system-switch-user", "End this session and return to the login screen", A_QUIT);
     add_item(m, "Log Out", "system-log-out", "End this session and return to the login screen", A_QUIT);
     m_cmd(m, "Restart System", "system-reboot", "", "systemctl reboot", F_CONFIRM);
@@ -1719,7 +1792,7 @@ static int glyph_for_icon(const char *n)
         { "preferences-system-network", 18 }, { "network-", 18 }, { "web-browser", 6 }, { "network-workgroup", 6 },
         { "printer", 16 }, { "media-playback", 17 }, { "view-presentation", 17 },
         { "input-gaming", 5 }, { "applications-games", 5 }, { "steam", 5 }, { "retroarch", 5 }, { "discord", 7 },
-        { "preferences-desktop-wallpaper", 2 }, { "preferences-desktop-theme", 1 }, { "preferences-system", 1 },
+        { "preferences-desktop-wallpaper", 2 }, { "preferences-desktop-theme", 1 }, { "preferences-desktop", 11 }, { "preferences-system", 1 },
         { "emblem-system", 1 }, { "applications-system", 1 }, { "folder", 9 }, { "drive-", 9 }, { NULL, 0 } };
     if (!n) return 8;
     for (int i = 0; map[i].k; i++) if (strstr(n, map[i].k)) return map[i].g;
@@ -2171,7 +2244,7 @@ static void activate(GApplication *app, gpointer data)
     Shell *sh = data;
     sh->app = app;
     sh->win = gtk_application_window_new(GTK_APPLICATION(app));
-    gtk_window_set_title(GTK_WINDOW(sh->win), "SGBU XMB");
+    gtk_window_set_title(GTK_WINDOW(sh->win), "SXMBU");
     gtk_window_set_default_size(GTK_WINDOW(sh->win), 1280, 720);
     if (!g_getenv("SGBU_XMB_WINDOWED")) gtk_window_fullscreen(GTK_WINDOW(sh->win));
     sh->area = gtk_drawing_area_new();
@@ -2206,6 +2279,8 @@ static void activate(GApplication *app, gpointer data)
 int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
+    g_setenv("XDG_CURRENT_DESKTOP", "SXMBU", FALSE);   /* OnlyShowIn/NotShowIn: behave like a generic desktop */
+    g_set_prgname("sxmbu-xmb");                       /* WM_CLASS = sxmbu-xmb / Sxmbu-xmb */
     Shell *sh = g_new0(Shell, 1);
     G = sh;
     sh->apps = g_ptr_array_new_with_free_func(app_entry_free);
