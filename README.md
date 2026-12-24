@@ -157,7 +157,7 @@ flowchart LR
 | Select | F4 | – | Information panel |
 | L1 / R1 | Tab / F1 | – / on-screen keyboard | Previous / next category |
 
-Holding a direction repeats. Set **Settings → System Settings → Button Hints** to `xbox` for A/B/Y labels. The mapping lives in `gamepad_to_keys.py`; the keys are what matter.
+Holding a direction repeats. Set **Settings → System Settings → Button Hints** to `xbox` for A/B/Y labels. The button-to-key mapping is the plain Python file [`gamepad_to_keys.py`](gamepad_to_keys.py) in the repo root; edit it and re-run `./SGBU.sh` (or copy it to `/usr/local/bin`) to change it. The keys are what matter.
 
 ### XMB categories
 
@@ -371,6 +371,7 @@ xmb-shell.c               the XMB shell (GTK3 + Cairo, one drawing area)
 wm/sxmbu-wm.c             SXMBU's window manager (Xlib + GLib)
 tests/                    window manager regression test (Xvfb + a small X client)
 sgbu-friends.py           optional Steam/Discord friends helper
+gamepad_to_keys.py        gamepad -> keyboard mapper (installed to /usr/local/bin, root-owned 755)
 login/
   sgbu-dm.c               login manager daemon (root: X, PAM, sessions)
   sgbu-greeter.c          login screen (unprivileged)
